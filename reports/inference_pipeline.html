@@ -1,0 +1,1164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inference pipeline of the sub-1-bit decode accelerator</title>
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"></script>
+<style>
+:root{
+  color-scheme: light;
+  --bg:#f7f7f5; --surface:#fcfcfb; --surface-2:#f0efec; --border:#e2e1dc;
+  --text:#0b0b0b; --text-2:#52514e; --muted:#7a7974; --accent:#2a78d6;
+  --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100;
+  --code-bg:#f0efec; --warn-bg:#fdf3e1; --warn-bd:#eda100; --ok-bg:#e6f5ee; --ok-bd:#1baf7a;
+  --no-bg:#fbe9e4; --no-bd:#d9532c; --grid:#e7e6e1;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    color-scheme: dark;
+    --bg:#121211; --surface:#1a1a19; --surface-2:#232321; --border:#33332f;
+    --text:#f0efec; --text-2:#c3c2b7; --muted:#8f8e86; --accent:#3987e5;
+    --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500;
+    --code-bg:#232321; --warn-bg:#2b2416; --warn-bd:#c98500; --ok-bg:#16271f; --ok-bd:#199e70;
+    --no-bg:#2c1a14; --no-bd:#d95926; --grid:#2c2c29;
+  }
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:32px 16px 80px}
+header h1{font-size:2rem;line-height:1.2;margin:0 0 6px}
+header p.sub{color:var(--text-2);margin:0}
+.meta{color:var(--muted);font-size:.85rem;margin-top:8px}
+nav.toc{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 18px;margin:24px 0}
+nav.toc ol{margin:0;padding-left:20px;columns:2;column-gap:28px}
+nav.toc a{color:var(--accent);text-decoration:none}
+@media (max-width:640px){nav.toc ol{columns:1}}
+section{margin-top:48px}
+h2{font-size:1.45rem;border-bottom:1px solid var(--border);padding-bottom:6px;margin:0 0 14px}
+h3{font-size:1.1rem;margin:26px 0 8px}
+p{margin:8px 0}
+.muted{color:var(--text-2)}
+code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--code-bg);padding:1px 5px;border-radius:4px}
+.callout{border-left:4px solid var(--warn-bd);background:var(--warn-bg);padding:12px 16px;border-radius:6px;margin:14px 0}
+.callout.ok{border-left-color:var(--ok-bd);background:var(--ok-bg)}
+.tablewrap{overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:.92rem}
+th,td{border-bottom:1px solid var(--border);padding:7px 9px;text-align:left;vertical-align:top}
+th{background:var(--surface-2);font-weight:600}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.tag{display:inline-block;font-size:.72rem;font-weight:600;padding:0 7px;border-radius:999px;border:1px solid var(--border);white-space:nowrap;vertical-align:2px;margin-left:6px}
+.tag.y{background:var(--ok-bg);border-color:var(--ok-bd)}
+.tag.p{background:var(--warn-bg);border-color:var(--warn-bd)}
+.tag.m{background:var(--surface-2);border-color:var(--text-2)}
+.tag.n{background:none;border-style:dashed;border-color:var(--muted);color:var(--muted)}
+
+/* legend */
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:.85rem;color:var(--text-2);margin:10px 0 0}
+.legend .sw{display:inline-block;width:22px;height:13px;border-radius:3px;vertical-align:-2px;margin-right:6px;border:1.5px solid}
+.sw.ok{background:var(--ok-bg);border-color:var(--ok-bd)}
+.sw.td{background:var(--warn-bg);border-color:var(--warn-bd);border-style:dashed}
+.sw.mem{background:var(--surface-2);border-color:var(--text-2)}
+.sw.no{background:none;border-color:var(--muted);border-style:dotted}
+.legend .ln{display:inline-block;width:26px;height:0;border-top:3px solid;vertical-align:3px;margin-right:6px}
+.ln.w{border-color:var(--s1)} .ln.k{border-color:var(--s2)} .ln.l{border-color:var(--s3)}
+.ln.c{border-top:2px dashed var(--muted)} .ln.d{border-top:2px solid var(--text)}
+
+/* figures: wider than the text column */
+.fig{position:relative;left:50%;transform:translateX(-50%);width:min(1240px,calc(100vw - 24px));margin:20px 0;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px 12px}
+.fig .scroll{overflow-x:auto}
+.fig svg{display:block;width:100%;min-width:1000px;height:auto;color:var(--text)}
+.fig figcaption{color:var(--text-2);font-size:.92rem;margin:10px auto 0;max-width:980px}
+.fig figcaption b{color:var(--text)}
+
+/* SVG vocabulary (page CSS, so both themes work) */
+svg text{font:12.5px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;fill:currentColor}
+svg .tt{font-size:13px;font-weight:650}
+svg .ts{font-size:11px;fill:var(--text-2)}
+svg .tl{font-size:11px;fill:var(--text-2);paint-order:stroke;stroke:var(--surface);stroke-width:4px;stroke-linejoin:round}
+svg .lk{font-size:11px;font-weight:650;fill:var(--accent)}
+svg .c{text-anchor:middle} svg .r{text-anchor:end}
+svg .b>rect{stroke-width:1.3}
+svg .ok>rect{fill:var(--ok-bg);stroke:var(--ok-bd)}
+svg .td>rect{fill:var(--warn-bg);stroke:var(--warn-bd);stroke-dasharray:6 3}
+svg .mem>rect{fill:var(--surface-2);stroke:var(--text-2)}
+svg .no>rect{fill:none;stroke:var(--muted);stroke-dasharray:2 3}
+svg .no text{fill:var(--muted)}
+svg .grp>rect{fill:var(--surface);stroke:currentColor}
+svg .shadow{fill:var(--surface);stroke:var(--text-2);stroke-width:1}
+svg .chip{fill:none;stroke:var(--border);stroke-width:2}
+svg .band{fill:var(--surface-2);stroke:none}
+svg .bus{fill:var(--surface-2);stroke:var(--text-2);stroke-width:1}
+svg .e{fill:none;stroke:currentColor;stroke-width:1.5}
+svg .e.w{stroke:var(--s1);stroke-width:2.4}
+svg .e.k{stroke:var(--s2);stroke-width:2.4}
+svg .e.l{stroke:var(--s3);stroke-width:2.4}
+svg .e.c{stroke:var(--muted);stroke-dasharray:5 4}
+svg .dot{fill:currentColor}
+svg .sum circle{fill:var(--warn-bg);stroke:var(--warn-bd);stroke-width:1.5;stroke-dasharray:4 2}
+svg .sum.ok circle{fill:var(--ok-bg);stroke:var(--ok-bd);stroke-dasharray:none}
+svg .sum path{stroke:currentColor;stroke-width:1.8}
+svg .ma{fill:currentColor} svg .mw{fill:var(--s1)} svg .mk{fill:var(--s2)} svg .ml{fill:var(--s3)} svg .mc{fill:var(--muted)}
+svg .cv{fill:var(--s1);fill-opacity:.22;stroke:var(--s1);stroke-width:1.2}
+svg .cu{fill:var(--surface);stroke:var(--s1);stroke-width:1.2;stroke-dasharray:4 2}
+svg .br{fill:none;stroke:var(--text-2);stroke-width:1}
+svg a{cursor:pointer}
+svg a:hover rect, svg a:focus-visible rect, svg a:hover circle{stroke-width:2.8}
+svg a:focus{outline:none}
+
+/* explanation cards */
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px;margin:14px 0}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;scroll-margin-top:16px}
+.card h4{margin:0 0 4px;font-size:.98rem;line-height:1.35}
+.card p{margin:4px 0;font-size:.9rem;line-height:1.5;color:var(--text)}
+.card:target{outline:2px solid var(--accent);outline-offset:2px}
+.back{font-size:.85rem}
+.back a{color:var(--accent);text-decoration:none}
+.chart{width:100%;height:230px}
+.chart.tall{height:420px}
+details{margin:8px 0}
+summary{cursor:pointer;color:var(--accent);font-size:.9rem}
+footer{margin-top:56px;color:var(--muted);font-size:.85rem;border-top:1px solid var(--border);padding-top:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>The inference pipeline, end to end</h1>
+  <p class="sub">How one token is generated by the SystemVerilog accelerator (NanoQuant binary-factorized Qwen3, Alveo U250): from token id to the next token id, at five zoom levels.</p>
+  <p class="meta">2026-11-30 · Sources: <code>hw/PROGRESS.md</code>, <code>hw/golden/FORMATS.md</code>, the header comments of <code>hw/rtl/*.sv</code>, <code>final_report_tracker.md</code>, <code>analysis/u250_sizing.json</code>. Status reflects PROGRESS.md as of 2026-11-29.</p>
+</header>
+
+<nav class="toc">
+  <ol>
+    <li><a href="#read">How to read the figures</a></li>
+    <li><a href="#fig1">Fig. 1 · One token, end to end</a></li>
+    <li><a href="#fig2">Fig. 2 · One decoder layer</a></li>
+    <li><a href="#fig3">Fig. 3 · One low-rank linear (stages a–e)</a></li>
+    <li><a href="#fig4">Fig. 4 · The attention head</a></li>
+    <li><a href="#fig5">Fig. 5 · Choosing the next token (V4 lm_head)</a></li>
+    <li><a href="#time">Where the time goes</a></li>
+    <li><a href="#formats">Number formats along the pipeline</a></li>
+    <li><a href="#status">What is built and what is next</a></li>
+  </ol>
+</nav>
+
+<section id="read">
+  <h2>How to read the figures</h2>
+  <p>The accelerator only does <b>decode</b>: it produces one token at a time for one user (batch 1). For each token, every weight of the model is read from DDR memory once and used once. So the speed limit is how fast bytes can be streamed in, not how fast the chip can add. Most of the design follows from that: keep all four DDR channels busy and never let the logic wait.</p>
+  <p>Each figure zooms into one box of the previous one. <b>Click any box</b> to jump to its explanation, which sits right below its figure.</p>
+  <div class="legend">
+    <span><i class="sw ok"></i>built and verified in simulation (bit-exact vs the Python golden model)</span>
+    <span><i class="sw td"></i>designed, not built yet</span>
+    <span><i class="sw mem"></i>memory, buffer or FIFO</span>
+    <span><i class="sw no"></i>absent by design</span>
+  </div>
+  <div class="legend">
+    <span><i class="ln w"></i>weight records from DDR</span>
+    <span><i class="ln k"></i>KV-cache traffic (DDR)</span>
+    <span><i class="ln l"></i>lm_head rows from DDR</span>
+    <span><i class="ln d"></i>activations (on chip)</span>
+    <span><i class="ln c"></i>control (start / done)</span>
+  </div>
+  <div class="tablewrap">
+  <table>
+    <tr><th>Model (Qwen3)</th><th>1.7B: the RTL test vectors</th><th>4B: the board target</th></tr>
+    <tr><td>hidden size H · layers NL</td><td>2048 · 28</td><td>2560 · 36</td></tr>
+    <tr><td>query heads / KV heads / head size</td><td>16 / 8 / 128 (G = 2 query heads per KV head)</td><td>32 / 8 / 128 (G = 4)</td></tr>
+    <tr><td>MLP width · vocabulary</td><td>6144 · 151,936</td><td>9728 · 151,936</td></tr>
+    <tr><td>ranks R (q, k, v, o, gate, up, down)</td><td>992, 640, 640, 992, 1504, 1504, 1504 (real checkpoint, 1.0 bpw)</td><td>upper bounds at 1.0 bpw: 1576, 732, 732, 1576, 2027 ×3</td></tr>
+    <tr><td>bytes per token (projection)</td><td>≈447 MB at 1.0 bpw, 2k context (≈130 tok/s ceiling)</td><td>≈595 MB at 0.55 bpw, 2k context (≈97 tok/s ceiling)</td></tr>
+  </table>
+  </div>
+</section>
+
+<!-- ============================================================ FIG 1 -->
+<section id="fig1">
+  <h2>Fig. 1 · One token, end to end</h2>
+  <figure class="fig">
+  <div class="scroll">
+  <svg viewBox="0 0 1200 560" role="img" aria-label="System view: the host starts the job; on the FPGA the token loop fetches the embedding row, runs the decoder layer hardware NL times, applies the final RMSNorm and the V4 lm_head, and feeds the chosen token id back. Four DDR banks stream weights, KV cache and lm_head rows on every token.">
+    <defs>
+      <marker id="f1a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path class="ma" d="M0,0 L10,5 L0,10 z"/></marker>
+      <marker id="f1w" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="mw" d="M0,0 L10,5 L0,10 z"/></marker>
+      <marker id="f1k" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+      <marker id="f1l" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="ml" d="M0,0 L10,5 L0,10 z"/></marker>
+      <marker id="f1c" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mc" d="M0,0 L10,5 L0,10 z"/></marker>
+    </defs>
+
+    <!-- chip outline -->
+    <rect class="chip" x="205" y="20" width="975" height="345" rx="14"/>
+    <text class="tt" x="220" y="36">U250 FPGA · 300 MHz</text>
+
+    <!-- host -->
+    <a href="#x-host"><g class="b ok">
+      <rect x="20" y="60" width="150" height="92" rx="8"/>
+      <text class="tt c" x="95" y="86">Host PC</text>
+      <text class="ts c" x="95" y="106">XRT driver (B1–B3)</text>
+      <text class="ts c" x="95" y="122">no work per token</text>
+    </g></a>
+    <path class="e" d="M170,84 H235" marker-end="url(#f1a)"/>
+    <text class="tl c" x="202" y="78">start, ids</text>
+    <path class="e" d="M235,124 H170" marker-end="url(#f1a)"/>
+    <text class="tl c" x="202" y="142">ids out</text>
+    <path class="e c" d="M95,152 V478 H230" marker-end="url(#f1c)"/>
+    <text class="ts" x="103" y="300">load weights</text>
+    <text class="ts" x="103" y="314">once (PCIe)</text>
+
+    <!-- token loop -->
+    <a href="#x-loop"><g class="b ok">
+      <rect x="235" y="58" width="200" height="76" rx="8"/>
+      <text class="tt c" x="335" y="82">O4 token_loop</text>
+      <text class="ts c" x="335" y="101">starts layers, then lm_head</text>
+      <text class="ts c" x="335" y="117">stops at EOS / max_new</text>
+    </g></a>
+
+    <!-- return id path -->
+    <path class="e" d="M1150,248 H1165 V40 H380 V58" marker-end="url(#f1a)"/>
+    <text class="tl c" x="770" y="34">chosen token id → next input (until EOS / max_new)</text>
+
+    <!-- control lines -->
+    <path class="e c" d="M435,76 H1000 V195" marker-end="url(#f1c)"/>
+    <text class="tl c" x="720" y="70">start lm_head (last prompt token + every generated token)</text>
+    <path class="e c" d="M435,112 H600 V184" marker-end="url(#f1c)"/>
+    <text class="tl" x="608" y="156">start(ℓ, pos) · done</text>
+
+    <!-- embed fetch -->
+    <path class="e" d="M325,134 V200" marker-end="url(#f1a)"/>
+    <text class="tl" x="332" y="172">id</text>
+    <a href="#x-embed"><g class="b ok">
+      <rect x="235" y="200" width="180" height="80" rx="8"/>
+      <text class="tt c" x="325" y="226">O3 embed_fetch</text>
+      <text class="ts c" x="325" y="245">token id → 1 DDR row read</text>
+      <text class="ts c" x="325" y="261">2-row FIFO (prefetch)</text>
+    </g></a>
+    <path class="e" d="M415,240 H480" marker-end="url(#f1a)"/>
+    <text class="tl c" x="447" y="232">x₀ · bf16</text>
+
+    <!-- layer stack -->
+    <rect class="shadow" x="496" y="184" width="220" height="96" rx="8"/>
+    <rect class="shadow" x="488" y="192" width="220" height="96" rx="8"/>
+    <a href="#x-layer"><g class="b grp">
+      <rect x="480" y="200" width="220" height="96" rx="8"/>
+      <text class="tt c" x="590" y="224">Decoder layer ℓ</text>
+      <text class="ts c" x="590" y="243">RMSNorm · attention · MLP</text>
+      <text class="ts c" x="590" y="259">× NL: 28 (1.7B) · 36 (4B)</text>
+      <text class="lk c" x="590" y="282">→ Fig. 2</text>
+    </g></a>
+    <path class="e" d="M716,248 H745" marker-end="url(#f1a)"/>
+    <text class="tl c" x="731" y="232">x_NL</text>
+
+    <!-- final norm -->
+    <a href="#x-fnorm"><g class="b ok">
+      <rect x="745" y="208" width="130" height="80" rx="8"/>
+      <text class="tt c" x="810" y="240">final RMSNorm</text>
+      <text class="ts c" x="810" y="259">L1 · own γ</text>
+    </g></a>
+    <path class="e" d="M875,248 H930" marker-end="url(#f1a)"/>
+    <text class="tl c" x="902" y="241">h · bf16</text>
+
+    <!-- lm head -->
+    <a href="#x-lmhead"><g class="b ok">
+      <rect x="930" y="195" width="220" height="106" rx="8"/>
+      <text class="tt c" x="1040" y="220">V4 lm_head</text>
+      <text class="ts c" x="1040" y="240">int4 pass over all rows → top-64</text>
+      <text class="ts c" x="1040" y="256">→ exact int8 rescore → argmax</text>
+      <text class="lk c" x="1040" y="286">→ Fig. 5</text>
+    </g></a>
+
+    <!-- AXI bus and DDR banks -->
+    <rect class="bus" x="230" y="378" width="920" height="18" rx="4"/>
+    <text class="ts c" x="690" y="391">4 × 512-bit AXI read ports · 4 × ~14.5 GB/s ≈ 58 GB/s, all streaming in parallel</text>
+    <a href="#x-ddr"><g class="b mem">
+      <rect x="230" y="420" width="215" height="120" rx="8"/>
+      <text class="tt c" x="337" y="442">DDR4 bank 0 · SLR0</text>
+      <text class="ts c" x="337" y="460">16 GB · ~14.5 GB/s</text>
+      <text class="ts c" x="337" y="484">¼ of every linear's ranks</text>
+      <text class="ts c" x="337" y="501">¼ of lm_head rows (int4, int8)</text>
+      <text class="ts c" x="337" y="518">a share of the KV cache</text>
+    </g></a>
+    <a href="#x-ddr"><g class="b mem">
+      <rect x="465" y="420" width="215" height="120" rx="8"/>
+      <text class="tt c" x="572" y="442">DDR4 bank 1 · SLR1</text>
+      <text class="ts c" x="572" y="460">16 GB · ~14.5 GB/s</text>
+      <text class="ts c" x="572" y="484">¼ of every linear's ranks</text>
+      <text class="ts c" x="572" y="501">¼ of lm_head rows (int4, int8)</text>
+      <text class="ts c" x="572" y="518">a share of the KV cache</text>
+    </g></a>
+    <a href="#x-ddr"><g class="b mem">
+      <rect x="700" y="420" width="215" height="120" rx="8"/>
+      <text class="tt c" x="807" y="442">DDR4 bank 2 · SLR2</text>
+      <text class="ts c" x="807" y="460">16 GB · ~14.5 GB/s</text>
+      <text class="ts c" x="807" y="484">¼ of every linear's ranks</text>
+      <text class="ts c" x="807" y="501">¼ of lm_head rows (int4, int8)</text>
+      <text class="ts c" x="807" y="518">a share of the KV cache</text>
+    </g></a>
+    <a href="#x-ddr"><g class="b mem">
+      <rect x="935" y="420" width="215" height="120" rx="8"/>
+      <text class="tt c" x="1042" y="442">DDR4 bank 3 · SLR3</text>
+      <text class="ts c" x="1042" y="460">16 GB · ~14.5 GB/s</text>
+      <text class="ts c" x="1042" y="484">¼ of every linear's ranks</text>
+      <text class="ts c" x="1042" y="501">¼ of lm_head rows (int4, int8)</text>
+      <text class="ts c" x="1042" y="518">a share of the KV cache</text>
+    </g></a>
+    <path class="e" d="M337,420 V396 M572,420 V396 M807,420 V396 M1042,420 V396"/>
+
+    <!-- streams from the bus to the consumers -->
+    <path class="e" d="M325,378 V280" marker-end="url(#f1a)"/>
+    <text class="tl" x="333" y="336">1 row</text>
+    <text class="tl" x="333" y="350">5 KB</text>
+    <path class="e w" d="M545,378 V296" marker-end="url(#f1w)"/>
+    <text class="tl" x="553" y="336">weight records</text>
+    <text class="tl" x="553" y="350">247 MB</text>
+    <path class="e k" d="M665,378 V296" marker-start="url(#f1k)" marker-end="url(#f1k)"/>
+    <text class="tl" x="673" y="336">KV read 153 MB</text>
+    <text class="tl" x="673" y="350">KV write 75 KB</text>
+    <path class="e l" d="M1040,378 V301" marker-end="url(#f1l)"/>
+    <text class="tl" x="1048" y="336">int4 rows 195 MB</text>
+    <text class="tl" x="1048" y="350">+ 64 int8 rows</text>
+  </svg>
+  </div>
+  <figcaption><b>The host only starts the job and collects ids; everything per token runs on the FPGA.</b> The token loop fetches the embedding row, runs the same layer hardware NL times, then the final norm and the V4 lm_head, and feeds the chosen id back. Every weight byte streams from the four DDR banks on every token. Stream sizes are per token for Qwen3-4B at 0.55 bpw with a 2k context (projected: <code>u250_sizing.json</code> and the tracker). Where the embedding table lives is still open.</figcaption>
+  </figure>
+
+  <div class="cards">
+    <div class="card" id="x-host"><h4>Host PC <span class="tag y">B1 simulated</span> <span class="tag p">B2–B3 to build</span></h4>
+      <p>It does three things. It copies all weights into the four DDR banks once (PCIe), writes <code>start(plen, max_new, eos)</code> and the prompt ids over AXI-Lite, and reads back the generated ids. Nothing per token: no kernel launches, no synchronization. On a GPU the CPU launches several kernels per layer; here the loop lives on the chip (FINAL PLAN step 4). Built (B1, <code>accel_axi</code>): Vitis ap_ctrl_hs registers (plen, max_new, eos, flags, 5 buffer addresses), one io buffer holding the parameter image, the prompt ids and the returned ids, and one interrupt at the end of the run. The host program itself (B3) is not written.</p></div>
+    <div class="card" id="x-loop"><h4>O4 token_loop <span class="tag y">verified</span></h4>
+      <p>The sequencer. For each position it starts layer 0, waits for <i>done</i>, starts layer 1, and so on, then starts the lm_head and sends the chosen id back to the fetcher. It never touches data, only start/done handshakes. Cost: 1 idle cycle per hand-over, so NL + 1 cycles per generated token, against millions of cycles of real work. It stops at EOS, after <code>max_new</code> tokens, or at position PMAX−1.</p></div>
+    <div class="card" id="x-embed"><h4>O3 embed_fetch <span class="tag y">verified</span></h4>
+      <p>Turning a token id into a vector means reading row <i>id</i> of the embedding table: one DDR request of H × 2 bytes (64 words for 1.7B, 80 for 4B). A 2-row FIFO lets prompt rows arrive early. In decode the id exists only after the lm_head, so one DDR round trip (≈0.1 µs) sits on the critical path once per token. That is negligible next to ≈10 ms per token.</p></div>
+    <div class="card" id="x-prefill"><h4>Prompt tokens vs generated tokens</h4>
+      <p>Both go through the same path, one token at a time, so every linear is a matrix × vector. For prompt tokens the lm_head is skipped, except for the last one: their "next token" is already known (it is the prompt), and only their K and V entries are needed. As a result a prompt token costs about as much as a generated one, minus the lm_head. That's fine for chat-length prompts. Long prompts would need a batched (matrix × matrix) mode, which this design doesn't have.</p></div>
+    <div class="card" id="x-layer"><h4>Decoder layer × NL <span class="tag p">L7: full layer to build</span></h4>
+      <p>One set of hardware computes every layer. Only two things change per layer: which weight records stream in from DDR, and which part of the KV cache is read and written. The inside is <a href="#fig2">Fig. 2</a>. All its compute engines are verified; the glue units (norms, RoPE, FWHT, SiLU) and the full layer are not built yet.</p></div>
+    <div class="card" id="x-ddr"><h4>DDR4 banks and streams <span class="tag m">memory</span> <span class="tag y">modelled · M1–M3</span></h4>
+      <p>The U250 has 4 SLRs (dies), each with its own DDR4 channel (~14.5 GB/s measured). Every stream is split four ways so all channels work at once (~58 GB/s). Because each weight is read once per token and used once, <b>tok/s ≈ bandwidth ÷ bytes per token</b>. For 4B that is 247 + 195 + 153 ≈ 595 MB, so at most ≈97 tok/s. The read order is identical for every token, so it can be a fixed schedule (FINAL PLAN step 3). Simulated (M3, <code>ddr_model</code> at 0.755 words/cycle = 14.5 GB/s at 300 MHz, 40-cycle latency): one 1.7B layer takes 33.4k cycles against a 31.7k-cycle weight floor, so the DDR channel is busy 95% of the time.</p></div>
+    <div class="card" id="x-onchip"><h4>On-chip memory <span class="tag m">memory</span></h4>
+      <p>Small, fast SRAM (BRAM/URAM) inside the FPGA holds only what gets reused: the ping-pong x buffers, the z, record, score and V FIFOs, the attention q buffer, the 64-entry top-K list and the 1024-entry 2<sup>x</sup> table. The s_pre/s_post scale vectors are planned to go on chip too (2.2 MB for 1.7B, 4.1 MB for 4B). Weights and the KV cache never fit; they stream.</p></div>
+  </div>
+</section>
+
+<!-- ============================================================ FIG 2 -->
+<section id="fig2">
+  <h2>Fig. 2 · One decoder layer</h2>
+  <figure class="fig">
+  <div class="scroll">
+  <svg viewBox="0 0 1200 610" role="img" aria-label="One Qwen3 decoder layer: RMSNorm, q k v projections, per-head norms, RoPE, FWHT, int8 KV quantization and cache write, attention over the cache, inverse FWHT, o_proj and skip-add; then RMSNorm, gate and up projections, SiLU times up, down projection and a second skip-add.">
+    <defs>
+      <marker id="f2a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path class="ma" d="M0,0 L10,5 L0,10 z"/></marker>
+      <marker id="f2k" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+    </defs>
+
+    <!-- input + skip 1 -->
+    <text class="tt" x="4" y="140">x<tspan class="ts" dy="3">ℓ</tspan></text>
+    <path class="e" d="M4,150 H45" marker-end="url(#f2a)"/>
+    <circle class="dot" cx="25" cy="150" r="3"/>
+    <path class="e" d="M25,150 V30 H1172 V133" marker-end="url(#f2a)"/>
+    <text class="tl c" x="600" y="24">skip path: xℓ waits in a buffer while the attention half runs</text>
+
+    <!-- RMSNorm 1 -->
+    <a href="#x-rmsnorm"><g class="b ok">
+      <rect x="45" y="120" width="100" height="60" rx="7"/>
+      <text class="tt c" x="95" y="146">RMSNorm</text>
+      <text class="ts c" x="95" y="164">L1 · γ_attn</text>
+    </g></a>
+    <path class="e" d="M145,150 H165 M165,85 V215"/>
+    <path class="e" d="M165,85 H185" marker-end="url(#f2a)"/>
+    <path class="e" d="M165,150 H185" marker-end="url(#f2a)"/>
+    <path class="e" d="M165,215 H185" marker-end="url(#f2a)"/>
+    <text class="tl c" x="160" y="238">h</text>
+
+    <!-- q k v linears -->
+    <a href="#x-qkv"><g class="b ok">
+      <rect x="185" y="60" width="130" height="50" rx="7"/>
+      <text class="tt c" x="250" y="81">q_proj · U4</text>
+      <text class="ts c" x="250" y="99">2048→2048 · R 992</text>
+    </g></a>
+    <a href="#x-qkv"><g class="b ok">
+      <rect x="185" y="125" width="130" height="50" rx="7"/>
+      <text class="tt c" x="250" y="146">k_proj · U4</text>
+      <text class="ts c" x="250" y="164">2048→1024 · R 640</text>
+    </g></a>
+    <a href="#x-qkv"><g class="b ok">
+      <rect x="185" y="190" width="130" height="50" rx="7"/>
+      <text class="tt c" x="250" y="211">v_proj · U4</text>
+      <text class="ts c" x="250" y="229">2048→1024 · R 640</text>
+    </g></a>
+
+    <!-- q path -->
+    <path class="e" d="M315,85 H340" marker-end="url(#f2a)"/>
+    <a href="#x-qknorm"><g class="b ok">
+      <rect x="340" y="65" width="78" height="40" rx="6"/>
+      <text class="tt c" x="379" y="82">q_norm</text>
+      <text class="ts c" x="379" y="97">per head</text>
+    </g></a>
+    <path class="e" d="M418,85 H438" marker-end="url(#f2a)"/>
+    <a href="#x-rope"><g class="b ok">
+      <rect x="438" y="65" width="64" height="40" rx="6"/>
+      <text class="tt c" x="470" y="82">RoPE</text>
+      <text class="ts c" x="470" y="97">L2 · pos</text>
+    </g></a>
+    <path class="e" d="M502,85 H522" marker-end="url(#f2a)"/>
+    <a href="#x-fwht"><g class="b ok">
+      <rect x="522" y="65" width="64" height="40" rx="6"/>
+      <text class="tt c" x="554" y="82">FWHT</text>
+      <text class="ts c" x="554" y="97">L3 · 128</text>
+    </g></a>
+    <path class="e" d="M586,85 H760" marker-end="url(#f2a)"/>
+    <text class="tl c" x="673" y="78">q̃ · 16 heads · bf16</text>
+
+    <!-- k path -->
+    <path class="e" d="M315,150 H340" marker-end="url(#f2a)"/>
+    <a href="#x-qknorm"><g class="b ok">
+      <rect x="340" y="130" width="78" height="40" rx="6"/>
+      <text class="tt c" x="379" y="147">k_norm</text>
+      <text class="ts c" x="379" y="162">per head</text>
+    </g></a>
+    <path class="e" d="M418,150 H438" marker-end="url(#f2a)"/>
+    <a href="#x-rope"><g class="b ok">
+      <rect x="438" y="130" width="64" height="40" rx="6"/>
+      <text class="tt c" x="470" y="147">RoPE</text>
+      <text class="ts c" x="470" y="162">L2 · pos</text>
+    </g></a>
+    <path class="e" d="M502,150 H522" marker-end="url(#f2a)"/>
+    <a href="#x-fwht"><g class="b ok">
+      <rect x="522" y="130" width="64" height="40" rx="6"/>
+      <text class="tt c" x="554" y="147">FWHT</text>
+      <text class="ts c" x="554" y="162">L3 · 128</text>
+    </g></a>
+    <path class="e" d="M586,150 H606" marker-end="url(#f2a)"/>
+    <a href="#x-kvq"><g class="b ok">
+      <rect x="606" y="128" width="84" height="44" rx="6"/>
+      <text class="tt c" x="648" y="146">int8 quant</text>
+      <text class="ts c" x="648" y="162">+ bf16 scale</text>
+    </g></a>
+
+    <!-- v path -->
+    <path class="e" d="M315,215 H522" marker-end="url(#f2a)"/>
+    <text class="tl c" x="418" y="208">v (no norm, no RoPE)</text>
+    <a href="#x-fwht"><g class="b ok">
+      <rect x="522" y="195" width="64" height="40" rx="6"/>
+      <text class="tt c" x="554" y="212">FWHT</text>
+      <text class="ts c" x="554" y="227">L3 · 128</text>
+    </g></a>
+    <path class="e" d="M586,215 H606" marker-end="url(#f2a)"/>
+    <a href="#x-kvq"><g class="b ok">
+      <rect x="606" y="193" width="84" height="44" rx="6"/>
+      <text class="tt c" x="648" y="211">int8 quant</text>
+      <text class="ts c" x="648" y="227">+ bf16 scale</text>
+    </g></a>
+
+    <!-- KV writes, cache, read -->
+    <path class="e k" d="M690,150 H728 V270" marker-end="url(#f2k)"/>
+    <path class="e k" d="M690,215 H710 V270" marker-end="url(#f2k)"/>
+    <a href="#x-kvcache"><g class="b mem">
+      <rect x="700" y="270" width="220" height="50" rx="7"/>
+      <text class="tt c" x="810" y="291">KV cache (DDR, layer ℓ)</text>
+      <text class="ts c" x="810" y="308">int8 + bf16 scale per 128 values</text>
+    </g></a>
+    <path class="e k" d="M835,270 V230" marker-end="url(#f2k)"/>
+    <text class="tl" x="843" y="256">tokens 0 … pos</text>
+    <text class="tl c" x="810" y="338">+1 entry per token · read in full every token</text>
+
+    <!-- attention -->
+    <a href="#x-attn"><g class="b ok">
+      <rect x="760" y="60" width="150" height="170" rx="8"/>
+      <text class="tt c" x="835" y="92">L4 attn_head</text>
+      <text class="ts c" x="835" y="114">8 units, 1 per KV head</text>
+      <text class="ts c" x="835" y="131">G = 2 q heads each</text>
+      <text class="ts c" x="835" y="148">one pass over the cache</text>
+      <text class="ts c" x="835" y="165">integer online softmax</text>
+      <text class="lk c" x="835" y="200">→ Fig. 4</text>
+    </g></a>
+    <path class="e" d="M910,145 H935" marker-end="url(#f2a)"/>
+    <a href="#x-ifwht"><g class="b ok">
+      <rect x="935" y="125" width="70" height="40" rx="6"/>
+      <text class="tt c" x="970" y="142">FWHT⁻¹</text>
+      <text class="ts c" x="970" y="157">+ concat</text>
+    </g></a>
+    <path class="e" d="M1005,145 H1030" marker-end="url(#f2a)"/>
+    <a href="#x-oproj"><g class="b ok">
+      <rect x="1030" y="120" width="118" height="50" rx="7"/>
+      <text class="tt c" x="1089" y="141">o_proj · U4</text>
+      <text class="ts c" x="1089" y="159">2048→2048 · R 992</text>
+    </g></a>
+    <path class="e" d="M1148,145 H1160" marker-end="url(#f2a)"/>
+    <a href="#x-skip"><g class="sum ok">
+      <circle cx="1172" cy="145" r="12"/>
+      <path d="M1166,145 H1178 M1172,139 V151"/>
+    </g></a>
+    <text class="tl r" x="1162" y="192">skip-add</text>
+
+    <!-- carriage return to the MLP half -->
+    <path class="e" d="M1172,157 V362 H22 V480 H45" marker-end="url(#f2a)"/>
+    <text class="tl c" x="600" y="355">x_mid (bf16, H) → MLP half</text>
+    <circle class="dot" cx="22" cy="480" r="3"/>
+    <path class="e" d="M22,480 V590 H790 V492" marker-end="url(#f2a)"/>
+    <text class="tl c" x="400" y="584">skip path: x_mid waits while the MLP runs</text>
+
+    <!-- RMSNorm 2 -->
+    <a href="#x-rmsnorm"><g class="b ok">
+      <rect x="45" y="450" width="100" height="60" rx="7"/>
+      <text class="tt c" x="95" y="476">RMSNorm</text>
+      <text class="ts c" x="95" y="494">L1 · γ_mlp</text>
+    </g></a>
+    <path class="e" d="M145,480 H165 M165,440 V520"/>
+    <path class="e" d="M165,440 H200" marker-end="url(#f2a)"/>
+    <path class="e" d="M165,520 H200" marker-end="url(#f2a)"/>
+
+    <a href="#x-gateup"><g class="b ok">
+      <rect x="200" y="415" width="150" height="50" rx="7"/>
+      <text class="tt c" x="275" y="436">gate_proj · U4</text>
+      <text class="ts c" x="275" y="454">2048→6144 · R 1504</text>
+    </g></a>
+    <a href="#x-gateup"><g class="b ok">
+      <rect x="200" y="495" width="150" height="50" rx="7"/>
+      <text class="tt c" x="275" y="516">up_proj · U4</text>
+      <text class="ts c" x="275" y="534">2048→6144 · R 1504</text>
+    </g></a>
+    <path class="e" d="M350,440 H375 V468 H400" marker-end="url(#f2a)"/>
+    <path class="e" d="M350,520 H375 V492 H400" marker-end="url(#f2a)"/>
+    <text class="tl c" x="362" y="433">g</text>
+    <text class="tl c" x="362" y="540">u</text>
+
+    <a href="#x-silu"><g class="b ok">
+      <rect x="400" y="450" width="120" height="60" rx="7"/>
+      <text class="tt c" x="460" y="476">SiLU(g) ⊙ u</text>
+      <text class="ts c" x="460" y="494">L5 · elementwise</text>
+    </g></a>
+    <path class="e" d="M520,480 H570" marker-end="url(#f2a)"/>
+    <text class="tl c" x="545" y="472">6144</text>
+    <a href="#x-down"><g class="b ok">
+      <rect x="570" y="455" width="150" height="50" rx="7"/>
+      <text class="tt c" x="645" y="476">down_proj · U4</text>
+      <text class="ts c" x="645" y="494">6144→2048 · R 1504</text>
+    </g></a>
+    <path class="e" d="M720,480 H778" marker-end="url(#f2a)"/>
+    <a href="#x-skip"><g class="sum ok">
+      <circle cx="790" cy="480" r="12"/>
+      <path d="M784,480 H796 M790,474 V486"/>
+    </g></a>
+    <text class="tl c" x="790" y="460">skip-add</text>
+    <path class="e" d="M802,480 H870" marker-end="url(#f2a)"/>
+    <text class="tt" x="878" y="478">x<tspan class="ts" dy="3">ℓ+1</tspan></text>
+    <text class="ts" x="878" y="496">→ layer ℓ+1 (same hardware)</text>
+  </svg>
+  </div>
+  <figcaption><b>One Qwen3 decoder layer</b> (Qwen3-1.7B shapes and real ranks at 1.0 bpw; 4B differs only in sizes, and has G = 4). Every arrow carries a whole bf16 vector as a stream of 32-element beats. Elementwise steps can start on the first beat, but every linear and every norm needs its whole input before it can produce output. All seven linears run on the same U4 engine one after another, in the fixed order q, k, v, o, gate, up, down. Besides their weight records, the KV cache (orange) is the only DDR traffic.</figcaption>
+  </figure>
+
+  <div class="cards">
+    <div class="card" id="x-rmsnorm"><h4>RMSNorm <span class="tag y">verified · L1</span></h4>
+      <p><code>out = x ⊙ γ / √(mean(x²) + ε)</code>. It keeps the vector's size stable from layer to layer. In hardware: one pass for the sum of squares, one reciprocal square root, one pass to scale. So it must see the whole vector before it can emit anything. An undecided option (FINAL PLAN's "static fusion"): fold γ into the next linears' s_pre offline and apply the scalar 1/rms at stage e. The sum of squares would then run during stage a's first pass, and the norm would no longer be a separate step. Built as <code>rmsnorm</code>: an exact integer sum of squares, one 25-bit reciprocal square root, and x·γ·r rounded once to bf16 (PyTorch rounds twice); bit-exact vs the golden layer (G6).</p></div>
+    <div class="card" id="x-qkv"><h4>q, k, v projections <span class="tag y">verified · U4</span></h4>
+      <p>Three linears that read the same input h. They run back to back on the shared engine. The ping-pong x buffer lets the next linear's stage a overlap the current one's stream: 0 idle cycles between linears (measured). k and v are half as wide as q (1024 vs 2048) because of <b>grouped-query attention</b>: 16 query heads share 8 key/value heads.</p></div>
+    <div class="card" id="x-qknorm"><h4>q_norm, k_norm <span class="tag y">verified · L1</span></h4>
+      <p>A Qwen3 feature: an RMSNorm over each 128-element head of q and of k, each with its own γ. It bounds the size of q·k, which keeps the softmax well behaved. It is the same unit as RMSNorm, applied per head.</p></div>
+    <div class="card" id="x-rope"><h4>RoPE <span class="tag y">verified · L2</span></h4>
+      <p>Rotary position embedding. In each head, element pairs (i, i+64) are rotated by the angle pos·θ<sub>i</sub>, with θ<sub>i</sub> = 1,000,000<sup>−i/64</sup>. Once q and k are rotated this way, q·k depends only on how far apart the two tokens are. Hardware: a sin/cos per (position, i) from a table or CORDIC, then 4 multiplies and 2 adds per pair. Built: the cos/sin row of the position is a precomputed bf16 table in DDR (<code>rope_fetch</code>, 256 B per position, fetched once per token); each output is one exact sum of two exact products, rounded once.</p></div>
+    <div class="card" id="x-fwht"><h4>FWHT (Hadamard rotation) <span class="tag y">verified · L3</span></h4>
+      <p>A 128-point fast Walsh–Hadamard transform per head: multiplication by a ±1 matrix (scaled by 1/√128), done as 7 stages of add/subtract butterflies, with no multipliers. The same rotation is applied to q and k, so q·k doesn't change. What it does change: it spreads a few huge channels over all 128, so an 8-bit grid fits. Measured on layer 1: int8 KV error is 9% median without it and 1.8% with it.</p></div>
+    <div class="card" id="x-kvq"><h4>int8 KV quantizer <span class="tag y">verified · L3</span></h4>
+      <p>Per token and per head: <code>scale = bf16(max|x| / 127)</code>, <code>x_int = round(x / scale)</code>. That is 128 bytes plus a 2-byte scale instead of 256 bytes. int4 was tested and rejected: int4 K gave 26–27% median error (up to 380%) on real layers, while int8 K and V give 0.7–1.8% median. K mean-smoothing is an option that halves the int8 error on layer 1. Built with an 8-bit-significand scale (a power-of-two scale was measured worse: layer 3 max error 11% → 17%).</p></div>
+    <div class="card" id="x-kvcache"><h4>KV cache <span class="tag m">memory (DDR)</span></h4>
+      <p>Each layer stores the rotated int8 K and V of every past token. Each new token appends one entry per layer and reads all entries back. It is the only stream that grows with context: 74,880 bytes per context token for 4B (all layers). That is 153 MB per generated token at 2k context and 2.4 GB at 32k. Built as <code>kv_cache</code> (one per DDR channel, 2 KV heads each): blocks of 16 tokens = 65 words (one word with the 16 tokens' K and V scales, then 4 data words per token), so one burst reads data and scales together (1.6% overhead). The new token is written with 4 words + 1 byte-strobed scale write and streamed to attention from on-chip, not re-read.</p></div>
+    <div class="card" id="x-attn"><h4>L4 attn_head <span class="tag y">core verified</span></h4>
+      <p>Computes <code>softmax(q·kᵀ/√128)·V</code> for one KV head and its G query heads, in one pass over the cache (<a href="#fig4">Fig. 4</a>). Built as 4 instances, one per DDR channel: channel c runs KV heads 2c and 2c+1 (query heads 4c … 4c+3) one after the other, each reading its own head's cache from its own bank (<code>kv_cache</code>), so the KV stream is split four ways like the weights.</p></div>
+    <div class="card" id="x-ifwht"><h4>FWHT⁻¹ and head concat <span class="tag y">verified · L3</span></h4>
+      <p>The attention output is still in the rotated basis. The normalized Hadamard matrix is its own inverse, so the same FWHT unit rotates it back. The 16 head outputs (128 each) are then concatenated into one 2048-vector.</p></div>
+    <div class="card" id="x-oproj"><h4>o_proj <span class="tag y">verified · U4</span></h4>
+      <p>Mixes the heads back into the hidden size: 2048 → 2048 (4B: 4096 → 2560). It runs on the same engine as every other linear.</p></div>
+    <div class="card" id="x-skip"><h4>skip-add <span class="tag y">verified · L5</span></h4>
+      <p><code>x + f(x)</code>: the layer adds its result to its input instead of replacing it (the transformer's skip connection, the "residual stream"). It is elementwise, so it streams beat by beat. Its only cost is a buffer that holds x while the half-layer runs.</p></div>
+    <div class="card" id="x-gateup"><h4>gate_proj, up_proj <span class="tag y">verified · U4</span></h4>
+      <p>The MLP's two input linears (2048 → 6144), on the same input and back to back. Together with down_proj they are 75% of a layer's weight bytes (4.6 of 6.1 MB for 1.7B).</p></div>
+    <div class="card" id="x-silu"><h4>SiLU(g) ⊙ u <span class="tag y">verified · L5</span></h4>
+      <p>SwiGLU: <code>SiLU(g) = g · sigmoid(g)</code> acts as a soft on/off gate on u. It is the only non-linear function in the MLP and needs a table or a piecewise approximation. Built: σ from a 1025-entry table with linear interpolation, σ(−g) = 1 − σ(g), one rounding for g·σ·u. Elementwise, so it streams.</p></div>
+    <div class="card" id="x-down"><h4>down_proj <span class="tag y">verified · U4</span></h4>
+      <p>6144 → 2048. Its input holds the <b>massive activations</b>: a few channels hundreds of times larger than the rest (layer 3: max 33.5 vs rms 0.46; layer 27: 3344 vs 49). That is why F8X has one exponent per 32 inputs. With one exponent per vector (F8), one such token had 27% error; with F8X it had 2.3%.</p></div>
+  </div>
+</section>
+
+<!-- ============================================================ FIG 3 -->
+<section id="fig3">
+  <h2>Fig. 3 · One low-rank linear: stages a–e on four slices</h2>
+  <figure class="fig">
+  <div class="scroll">
+  <svg viewBox="0 0 1200 600" role="img" aria-label="Inside one linear: stage a quantizes x into integer lanes and fills a ping-pong buffer that is broadcast to four slices. Each slice streams its weight records from its own DDR bank; V rows feed the GEMV 1 adder tree, z values pass through a FIFO, and U columns feed the GEMV 2 accumulators. The four partial results are summed and converted back to bf16 in stage e. A strip shows the record order with V rows six records ahead of U columns.">
+    <defs>
+      <marker id="f3a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path class="ma" d="M0,0 L10,5 L0,10 z"/></marker>
+      <marker id="f3w" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="mw" d="M0,0 L10,5 L0,10 z"/></marker>
+    </defs>
+
+    <!-- stage band -->
+    <rect class="band" x="60" y="8" width="290" height="24" rx="5"/>
+    <text class="ts c" x="205" y="24"><tspan font-weight="700">a</tspan> · scale x and quantize to integer lanes</text>
+    <rect class="band" x="395" y="8" width="230" height="24" rx="5"/>
+    <text class="ts c" x="510" y="24"><tspan font-weight="700">b</tspan> · GEMV #1 over V</text>
+    <rect class="band" x="640" y="8" width="80" height="24" rx="5"/>
+    <text class="ts c" x="680" y="24"><tspan font-weight="700">c</tspan> · s_mid</text>
+    <rect class="band" x="735" y="8" width="210" height="24" rx="5"/>
+    <text class="ts c" x="840" y="24"><tspan font-weight="700">d</tspan> · GEMV #2 over U</text>
+    <rect class="band" x="990" y="8" width="190" height="24" rx="5"/>
+    <text class="ts c" x="1085" y="24">Σ slices, then <tspan font-weight="700">e</tspan> · back to bf16</text>
+
+    <!-- stage a -->
+    <text class="ts" x="6" y="120">x (bf16)</text>
+    <path class="e" d="M6,130 H60" marker-end="url(#f3a)"/>
+    <a href="#x-stagea"><g class="b ok">
+      <rect x="60" y="80" width="170" height="130" rx="8"/>
+      <text class="tt c" x="145" y="103">U3a in_quant</text>
+      <text class="ts c" x="145" y="123">pass 1: P = Mx·Ms (exact)</text>
+      <text class="ts c" x="145" y="139">max exponent per group</text>
+      <text class="ts c" x="145" y="158">pass 2: RNE → int lanes</text>
+      <text class="ts c" x="145" y="174">+ group shift (F8X)</text>
+      <text class="ts c" x="145" y="197">latency 6 cycles</text>
+    </g></a>
+    <a href="#x-onchip"><g class="b mem">
+      <rect x="60" y="232" width="170" height="30" rx="6"/>
+      <text class="ts c" x="145" y="251">s_pre (on chip, bf16)</text>
+    </g></a>
+    <path class="e" d="M145,232 V210" marker-end="url(#f3a)"/>
+    <path class="e" d="M230,177 H255" marker-end="url(#f3a)"/>
+    <a href="#x-xbuf"><g class="b mem">
+      <rect x="255" y="80" width="95" height="130" rx="6"/>
+      <line x1="255" y1="145" x2="350" y2="145" stroke="currentColor" stroke-width="1"/>
+      <text class="tt c" x="302" y="108">half A</text>
+      <text class="ts c" x="302" y="124">this linear</text>
+      <text class="tt c" x="302" y="173">half B</text>
+      <text class="ts c" x="302" y="189">next linear</text>
+    </g></a>
+    <text class="ts c" x="302" y="228">ping-pong x buffer</text>
+
+    <!-- slices: shadows then front -->
+    <rect class="shadow" x="391" y="74" width="590" height="330" rx="10"/>
+    <rect class="shadow" x="383" y="66" width="590" height="330" rx="10"/>
+    <a href="#x-slices"><g class="b grp">
+      <rect x="375" y="58" width="590" height="330" rx="10"/>
+    </g></a>
+    <text class="tt" x="390" y="80">slice 0 · SLR0 · ranks 0 … R/4−1</text>
+    <text class="ts c" x="686" y="420">slices 1–3: the same logic, their own DDR bank and rank range</text>
+
+    <path class="e" d="M350,112 H395" marker-end="url(#f3a)"/>
+    <text class="tl c" x="372" y="104">x lanes</text>
+
+    <!-- U1 -->
+    <a href="#x-u1"><g class="b ok">
+      <rect x="395" y="100" width="230" height="140" rx="8"/>
+      <text class="tt c" x="510" y="122">U1 sign_addtree · GEMV #1</text>
+      <text class="ts c" x="510" y="142">512 lanes: x or −x (sign bit)</text>
+      <text class="ts c" x="510" y="158">group adder trees (32 lanes)</text>
+      <text class="ts c" x="510" y="174">≪ shift 0…8 (F8X) + top tree</text>
+      <text class="ts c" x="510" y="190">word accumulator → z_k (30 b)</text>
+      <text class="ts c" x="510" y="222">latency 12 · 1 word/cycle</text>
+    </g></a>
+    <a href="#x-stagec"><g class="b no">
+      <rect x="645" y="100" width="70" height="38" rx="6"/>
+      <text class="ts c" x="680" y="116">s_mid × 1</text>
+      <text class="ts c" x="680" y="130">absent</text>
+    </g></a>
+    <path class="e" d="M625,172 H645" marker-end="url(#f3a)"/>
+    <a href="#x-records"><g class="b mem">
+      <rect x="645" y="152" width="70" height="40" rx="6"/>
+      <text class="tt c" x="680" y="176">z FIFO</text>
+    </g></a>
+    <path class="e" d="M715,172 H735" marker-end="url(#f3a)"/>
+
+    <!-- U2 -->
+    <a href="#x-u2"><g class="b ok">
+      <rect x="735" y="100" width="210" height="140" rx="8"/>
+      <text class="tt c" x="840" y="122">U2 sign_accum · GEMV #2</text>
+      <text class="ts c" x="840" y="142">y[j] += z_k or −z_k</text>
+      <text class="ts c" x="840" y="158">512 lanes per beat</text>
+      <text class="ts c" x="840" y="174">OUT/512 words of 40-bit</text>
+      <text class="ts c" x="840" y="190">accumulators</text>
+      <text class="ts c" x="840" y="222">latency 2 · 1 word/cycle</text>
+    </g></a>
+
+    <!-- weight path -->
+    <a href="#x-ddr"><g class="b mem">
+      <rect x="395" y="318" width="150" height="50" rx="7"/>
+      <text class="tt c" x="470" y="339">DDR4 bank 0</text>
+      <text class="ts c" x="470" y="356">0.755 words / cycle</text>
+    </g></a>
+    <path class="e w" d="M545,343 H575" marker-end="url(#f3w)"/>
+    <a href="#x-records"><g class="b ok">
+      <rect x="575" y="318" width="150" height="50" rx="7"/>
+      <text class="tt c" x="650" y="339">M2 weight_streamer</text>
+      <text class="ts c" x="650" y="356">fixed order + FIFO</text>
+    </g></a>
+    <path class="e w" d="M725,343 H755" marker-end="url(#f3w)"/>
+    <a href="#x-records"><g class="b ok">
+      <rect x="755" y="318" width="190" height="50" rx="7"/>
+      <text class="tt c" x="850" y="339">record parser</text>
+      <text class="ts c" x="850" y="356">V words → U1 · U words → U2</text>
+    </g></a>
+    <path class="e w" d="M770,318 V282 H510 V240" marker-end="url(#f3w)"/>
+    <text class="tl c" x="640" y="275">V row k · IN bits</text>
+    <path class="e w" d="M900,318 V240" marker-end="url(#f3w)"/>
+    <text class="tl r" x="892" y="290">U column k</text>
+    <text class="tl r" x="892" y="304">OUT bits</text>
+
+    <!-- cross-slice + stage e -->
+    <path class="e" d="M945,170 H1000" marker-end="url(#f3a)"/>
+    <text class="tl c" x="972" y="162">y (40 b)</text>
+    <path class="e" d="M981,200 H1000" marker-end="url(#f3a)"/>
+    <a href="#x-l6"><g class="b ok">
+      <rect x="1000" y="130" width="80" height="90" rx="7"/>
+      <text class="tt c" x="1040" y="160">L6 Σ</text>
+      <text class="ts c" x="1040" y="178">4 slices</text>
+      <text class="ts c" x="1040" y="194">42-bit</text>
+    </g></a>
+    <path class="e" d="M1040,220 V250" marker-end="url(#f3a)"/>
+    <a href="#x-stagee"><g class="b ok">
+      <rect x="990" y="250" width="190" height="90" rx="8"/>
+      <text class="tt c" x="1085" y="272">U3e out_conv</text>
+      <text class="ts c" x="1085" y="290">× s_post significand</text>
+      <text class="ts c" x="1085" y="306">leading-zero count, RNE</text>
+      <text class="ts c" x="1085" y="324">→ bf16 · latency 6</text>
+    </g></a>
+    <a href="#x-onchip"><g class="b mem">
+      <rect x="1080" y="362" width="100" height="30" rx="6"/>
+      <text class="ts c" x="1130" y="381">s_post (on chip)</text>
+    </g></a>
+    <path class="e" d="M1130,362 V340" marker-end="url(#f3a)"/>
+    <path class="e" d="M1010,340 V432" marker-end="url(#f3a)"/>
+    <text class="ts" x="1018" y="416">bf16 out → next op,</text>
+    <text class="ts" x="1018" y="430">sent to all slices</text>
+
+    <!-- record stream strip -->
+    <text class="tt" x="20" y="464">Weight record stream of one slice (fixed order, 512-bit words, lookahead D = 6)</text>
+    <g>
+      <rect class="cv" x="20"  y="478" width="38" height="32" rx="3"/><text class="ts c" x="39"  y="499">V0</text>
+      <rect class="cv" x="61"  y="478" width="38" height="32" rx="3"/><text class="ts c" x="80"  y="499">V1</text>
+      <rect class="cv" x="102" y="478" width="38" height="32" rx="3"/><text class="ts c" x="121" y="499">V2</text>
+      <rect class="cv" x="143" y="478" width="38" height="32" rx="3"/><text class="ts c" x="162" y="499">V3</text>
+      <rect class="cv" x="184" y="478" width="38" height="32" rx="3"/><text class="ts c" x="203" y="499">V4</text>
+      <rect class="cv" x="225" y="478" width="38" height="32" rx="3"/><text class="ts c" x="244" y="499">V5</text>
+      <rect class="cv" x="272" y="478" width="38" height="32" rx="3"/><text class="ts c" x="291" y="499">V6</text>
+      <rect class="cu" x="310" y="478" width="38" height="32" rx="3"/><text class="ts c" x="329" y="499">U0</text>
+      <rect class="cv" x="354" y="478" width="38" height="32" rx="3"/><text class="ts c" x="373" y="499">V7</text>
+      <rect class="cu" x="392" y="478" width="38" height="32" rx="3"/><text class="ts c" x="411" y="499">U1</text>
+      <rect class="cv" x="436" y="478" width="38" height="32" rx="3"/><text class="ts c" x="455" y="499">V8</text>
+      <rect class="cu" x="474" y="478" width="38" height="32" rx="3"/><text class="ts c" x="493" y="499">U2</text>
+      <text class="tt c" x="533" y="499">…</text>
+      <rect class="cv" x="555" y="478" width="38" height="32" rx="3"/><text class="ts c" x="574" y="499">V247</text>
+      <rect class="cu" x="593" y="478" width="38" height="32" rx="3"/><text class="ts c" x="612" y="499">U241</text>
+      <rect class="cu" x="640" y="478" width="38" height="32" rx="3"/><text class="ts c" x="659" y="499">U242</text>
+      <text class="tt c" x="691" y="499">…</text>
+      <rect class="cu" x="705" y="478" width="38" height="32" rx="3"/><text class="ts c" x="724" y="499">U247</text>
+    </g>
+    <path class="br" d="M20,518 v6 H263 v-6"/>
+    <text class="ts c" x="141" y="540">lead-in: V runs 6 records ahead</text>
+    <path class="br" d="M272,518 v6 H631 v-6"/>
+    <text class="ts c" x="451" y="540">record t = V row t, then U column t−6</text>
+    <path class="br" d="M640,518 v6 H743 v-6"/>
+    <text class="ts c" x="691" y="540">drain</text>
+    <text class="ts" x="775" y="490">Example: 1.7B q_proj, slice 0 = 248 ranks</text>
+    <text class="ts" x="775" y="507">V row = 4 words, U column = 4 words</text>
+    <text class="ts" x="775" y="524">1,984 words → 2,628 cycles ≈ 8.8 µs at 0.755 words/cycle</text>
+    <text class="ts" x="775" y="541">no padding: IN + OUT is a multiple of 512 for every Qwen3 shape</text>
+  </svg>
+  </div>
+  <figcaption><b>One linear, <code>y = s_post ⊙ U·(V·(s_pre ⊙ x))</code>, on the four slices.</b> Activations enter from the left; weights enter from the bottom as one fixed record stream per DDR bank. Stage c is dotted because NanoQuant's default has no s_mid. The strip shows the order of one slice's weight words: V rows run 6 records ahead of U columns, so GEMV #2 never waits for GEMV #1. Solid cells are V rows, dashed cells are U columns.</figcaption>
+  </figure>
+
+  <div class="cards">
+    <div class="card" id="x-math"><h4>The formula, and why there are no multipliers</h4>
+      <p>NanoQuant replaces each weight matrix W (OUT × IN) by <code>s_post ⊙ U·V·(s_pre ⊙ ·)</code>. V (R × IN) and U (OUT × R) hold only ±1, and R is the rank. Because the entries are ±1, both matrix-vector products are pure add/subtract. Storage is R·(IN+OUT) bits: for 1.7B q_proj that is 992 × 4096 bits = 0.51 MB, against 8.4 MB in bf16.</p></div>
+    <div class="card" id="x-slices"><h4>Four slices, split by rank</h4>
+      <p><code>y = Σ_k (U column k) · z_k</code>, so the rank sum splits cleanly. Each slice owns R/4 ranks, reads them from its own DDR bank and produces a partial y. The slices need nothing from each other until the end of the linear (L6). x goes to all four (broadcast).</p></div>
+    <div class="card" id="x-stagea"><h4>Stage a: U3a in_quant <span class="tag y">verified</span></h4>
+      <p>Multiplies x by s_pre and converts to integer lanes. <b>Every scale is a power of two</b>, so converting is just a shift. Pass 1 multiplies the 8-bit significands (exact) and finds the largest exponent per group. Pass 2 rounds (RNE) to integers. F16 uses int16 lanes with one exponent per vector; F8X uses int8 lanes with one exponent per 32 inputs, stored as a 0–8 shift. This is rounding #1 of 2.</p></div>
+    <div class="card" id="x-xbuf"><h4>Ping-pong x buffer <span class="tag m">memory</span></h4>
+      <p>Two halves. One feeds the current linear's V rows while stage a fills the other with the next linear's input. Measured: 0 idle cycles between linears; a single buffer left a 50–164-cycle hole per linear.</p></div>
+    <div class="card" id="x-records"><h4>Weight records, D = 6, z FIFO <span class="tag y">verified · U4, M2</span></h4>
+      <p>Each slice reads one sequential stream: record t is V row t followed by U column t−6. GEMV #2 needs z_k, which GEMV #1 only finishes at the end of V row k. Running V six records ahead means z_k is already waiting in the z FIFO when U column k arrives. D = 4 stalled 3 cycles per k/v linear; D = 6 gives 0. If z is late anyway, the stream just waits; nothing is lost or reordered. <code>weight_streamer</code> (M2) reads each channel's records as one endless loop over the layers in 64-word bursts into a 256-word FIFO.</p></div>
+    <div class="card" id="x-u1"><h4>Stage b: U1 sign_addtree <span class="tag y">verified</span></h4>
+      <p><code>z_k = Σᵢ V_kᵢ · qᵢ</code>. Each of the 512 lanes passes x or −x (sign bit 1 means −1, so it's a conditional negate). A pipelined adder tree sums the lanes, and a word accumulator sums the words of the row. In F8X, groups of 32 are summed first (13-bit), shifted by their exponent offset, then added. Latency 12 cycles at 1 word per cycle. Integer adds never round.</p></div>
+    <div class="card" id="x-stagec"><h4>Stage c: s_mid <span class="tag n">absent</span></h4>
+      <p>A scale on the latent vector z. NanoQuant's default (<code>--admm_type nanoquant</code>) has none, so stage c is × 1 and has no hardware.</p></div>
+    <div class="card" id="x-u2"><h4>Stage d: U2 sign_accum <span class="tag y">verified</span></h4>
+      <p><code>y_j += ±z_k</code> for every output j, one U column per rank k. ±z_k is computed once per beat and shared, so each lane is a 2:1 mux and a 40-bit adder. Each slice has OUT/512 words of accumulators. Latency 2 cycles at 1 word per cycle, then a read-out.</p></div>
+    <div class="card" id="x-l6"><h4>L6 slice exchange <span class="tag y">verified · L6</span></h4>
+      <p>Adds the 4 partial y vectors (42-bit) and broadcasts the sum; this crosses the SLR (die) boundaries. It runs once per linear on OUT values, not once per rank, so it is small.</p></div>
+    <div class="card" id="x-stagee"><h4>Stage e: U3e out_conv <span class="tag y">verified</span></h4>
+      <p>Multiplies y by s_post's 8-bit significand, finds the leading one and rounds once to bf16 (RNE). This is rounding #2 of 2. It is only 32 lanes wide because it runs once per output, not once per weight.</p></div>
+    <div class="card" id="x-exact"><h4>Exact, and as accurate as the GPU or better</h4>
+      <p>There are only two roundings per linear. Everything in between is exact integers, so any pipelining or addition order gives identical bits, and each unit is tested bit-for-bit against the golden model. Error vs fp32 on 5 real layers: <b>F16 0.17%</b>, which is the floor for any bf16 result; the GPU's bf16 gets 0.26–0.30%. <b>F8X gets 0.40–0.52%</b>, worst token 2.3%. z (30 bits) and y (40 bits per slice) have the same widths in both formats, so U2 is identical hardware in both.</p></div>
+    <div class="card" id="x-speed"><h4>How fast a linear runs</h4>
+      <p>The engine accepts 1 word per cycle (64 B × 300 MHz = 19.2 GB/s per slice), and one DDR4 channel delivers ~14.5 GB/s (0.755 words per cycle). The logic is ~30% faster than the memory, so the memory sets the pace. The rule to verify in M3 is that the DDR never idles.</p></div>
+  </div>
+</section>
+
+<!-- ============================================================ FIG 4 -->
+<section id="fig4">
+  <h2>Fig. 4 · The attention head (L4 attn_head)</h2>
+  <figure class="fig">
+  <div class="scroll">
+  <svg viewBox="0 0 1200 380" role="img" aria-label="Attention head: q is quantized to int16 lanes. The KV stream is split; K words go through the score path (dot product, constant multiply, rounding to a base-2 logit, power-of-two table) into a score FIFO, while V words wait in a V FIFO. The online softmax update rescales running sums by shifts. After the last token a reciprocal normalizes and the output is rounded to bf16.">
+    <defs>
+      <marker id="f4a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path class="ma" d="M0,0 L10,5 L0,10 z"/></marker>
+      <marker id="f4k" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+    </defs>
+
+    <text class="ts" x="20" y="45">q̃ (G heads, bf16, after norm, RoPE, FWHT)</text>
+    <path class="e" d="M20,80 H60" marker-end="url(#f4a)"/>
+    <a href="#x-score"><g class="b ok">
+      <rect x="60" y="55" width="130" height="50" rx="7"/>
+      <text class="tt c" x="125" y="76">in_quant F16</text>
+      <text class="ts c" x="125" y="93">s_pre = 1</text>
+    </g></a>
+    <path class="e" d="M190,80 H215" marker-end="url(#f4a)"/>
+    <a href="#x-score"><g class="b mem">
+      <rect x="215" y="55" width="130" height="50" rx="7"/>
+      <text class="tt c" x="280" y="76">q buffer</text>
+      <text class="ts c" x="280" y="93">int16 + exp per head</text>
+    </g></a>
+    <path class="e" d="M280,105 V152" marker-end="url(#f4a)"/>
+
+    <!-- score row -->
+    <a href="#x-score"><g class="b ok">
+      <rect x="215" y="152" width="130" height="56" rx="7"/>
+      <text class="tt c" x="280" y="176">Σ q · k</text>
+      <text class="ts c" x="280" y="194">64 lanes × G heads</text>
+    </g></a>
+    <path class="e" d="M345,180 H370" marker-end="url(#f4a)"/>
+    <a href="#x-score"><g class="b ok">
+      <rect x="370" y="152" width="130" height="56" rx="7"/>
+      <text class="tt c" x="435" y="176">× Mk × CM</text>
+      <text class="ts c" x="435" y="194">CM = 66856</text>
+    </g></a>
+    <path class="e" d="M500,180 H525" marker-end="url(#f4a)"/>
+    <a href="#x-score"><g class="b ok">
+      <rect x="525" y="152" width="125" height="56" rx="7"/>
+      <text class="tt c" x="587" y="176">RNE → T</text>
+      <text class="ts c" x="587" y="194">log2 score, F = 10</text>
+    </g></a>
+    <path class="e" d="M650,180 H675" marker-end="url(#f4a)"/>
+    <a href="#x-exp"><g class="b ok">
+      <rect x="675" y="152" width="145" height="56" rx="7"/>
+      <text class="tt c" x="747" y="176">2^T: shift + table</text>
+      <text class="ts c" x="747" y="194">E2: 1024 × 17 bit</text>
+    </g></a>
+    <path class="e" d="M820,180 H845" marker-end="url(#f4a)"/>
+    <a href="#x-online"><g class="b mem">
+      <rect x="845" y="152" width="85" height="56" rx="7"/>
+      <text class="tt c" x="887" y="176">score</text>
+      <text class="ts c" x="887" y="194">FIFO</text>
+    </g></a>
+
+    <!-- KV stream -->
+    <a href="#x-kvcache"><g class="b mem">
+      <rect x="20" y="268" width="150" height="64" rx="7"/>
+      <text class="tt c" x="95" y="290">KV stream (DDR)</text>
+      <text class="ts c" x="95" y="307">per token: 2 K words,</text>
+      <text class="ts c" x="95" y="322">2 V words + scales</text>
+    </g></a>
+    <text class="ts c" x="95" y="350">1 word / cycle</text>
+    <path class="e k" d="M170,300 H195"/>
+    <circle class="dot" cx="195" cy="300" r="3"/>
+    <path class="e k" d="M195,300 V180 H215" marker-end="url(#f4k)"/>
+    <text class="tl r" x="188" y="238">K</text>
+    <path class="e k" d="M195,300 H700" marker-end="url(#f4k)"/>
+    <text class="tl c" x="447" y="293">V words wait until their token's score is ready</text>
+    <a href="#x-online"><g class="b mem">
+      <rect x="700" y="280" width="90" height="40" rx="7"/>
+      <text class="tt c" x="745" y="304">V FIFO</text>
+    </g></a>
+
+    <!-- update + final -->
+    <path class="e" d="M887,208 V265" marker-end="url(#f4a)"/>
+    <path class="e" d="M790,300 H815" marker-end="url(#f4a)"/>
+    <a href="#x-online"><g class="b ok">
+      <rect x="815" y="265" width="200" height="84" rx="8"/>
+      <text class="tt c" x="915" y="286">online softmax update</text>
+      <text class="ts c" x="915" y="303">running max ml, ma (integers)</text>
+      <text class="ts c" x="915" y="319">l ← (l ≫ Δ) + e</text>
+      <text class="ts c" x="915" y="335">acc ← (acc ≫ Δ) + w · v</text>
+    </g></a>
+    <path class="e" d="M1015,305 H1040" marker-end="url(#f4a)"/>
+    <a href="#x-final"><g class="b ok">
+      <rect x="1040" y="265" width="145" height="84" rx="8"/>
+      <text class="tt c" x="1112" y="286">final</text>
+      <text class="ts c" x="1112" y="303">R = ⌊2^48 / l⌋ (18 cyc)</text>
+      <text class="ts c" x="1112" y="319">o = acc · R</text>
+      <text class="ts c" x="1112" y="335">RNE → bf16</text>
+    </g></a>
+    <text class="ts c" x="1112" y="368">39 cycles after the last KV word</text>
+    <path class="e" d="M1112,265 V105" marker-end="url(#f4a)"/>
+    <text class="tt c" x="1112" y="80">o (bf16, rotated)</text>
+    <text class="ts c" x="1112" y="96">→ FWHT⁻¹ → o_proj</text>
+  </svg>
+  </div>
+  <figcaption><b>Attention for one KV head and its G query heads, in a single pass over the cache.</b> Scores are integers, exponentials come from a table, and the softmax's rescaling is a shift. Orange is the KV stream from DDR, read once per token at 1 word per cycle. Everything right of the inputs is inside <code>attn_head.sv</code>, bit-exact against <code>attn_golden.py</code>.</figcaption>
+  </figure>
+
+  <div class="cards">
+    <div class="card" id="x-score"><h4>Scores in integers</h4>
+      <p>q (int16 lanes, one exponent per head) times each cached k (int8): 64 multiplies per head per word, summed exactly. Then a multiply by Mk (the K scale's significand) and by CM = round(log2(e)/√128 · 2<sup>19</sup>) = 66856. That single integer constant does both the 1/√128 scaling and the switch to base 2. T is the score in log2 units with 10 fraction bits. A bf16 constant was 0.3% off and doubled the error, hence the integer.</p></div>
+    <div class="card" id="x-exp"><h4>2<sup>T</sup> with a table</h4>
+      <p>exp(s) = 2<sup>T</sup>. T is split into an integer part c, which becomes a shift, and a fraction f. The value 2<sup>−f/1024</sup> comes from a 1024-entry × 17-bit table (E2). No exponential hardware is needed.</p></div>
+    <div class="card" id="x-online"><h4>One-pass (online) softmax</h4>
+      <p>Textbook softmax reads the cache three times: find the max, sum the exponentials, then weight the V vectors. The online form keeps a running max instead. When a bigger score arrives, the running sum l and the accumulator are rescaled; because the max is an integer power of two, the rescale is a right shift. So each K/V word is read exactly once, at 1 word per cycle. V words wait in a FIFO until their token's score is ready.</p></div>
+    <div class="card" id="x-final"><h4>Final normalization</h4>
+      <p>After the last token comes one reciprocal per head, R = ⌊2<sup>48</sup>/l⌋, from an 18-cycle restoring divider (heads in parallel). Then o = acc · R, rounded to bf16, 39 cycles after the last KV word. The fixed-point softmax adds 0.17–0.19% median error, the same as the GPU's bf16 attention (0.17%).</p></div>
+  </div>
+</section>
+
+<!-- ============================================================ FIG 5 -->
+<section id="fig5">
+  <h2>Fig. 5 · Choosing the next token (V4 lm_head)</h2>
+  <figure class="fig">
+  <div class="scroll">
+  <svg viewBox="0 0 1200 380" role="img" aria-label="V4 lm_head: the final hidden vector is quantized once; each of four slices streams its quarter of the vocabulary as int4 rows, scores them, and keeps a top-64 list; a merge picks the global 64 candidates, whose int8 rows are fetched and rescored exactly; an exact argmax gives the token id.">
+    <defs>
+      <marker id="f5a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path class="ma" d="M0,0 L10,5 L0,10 z"/></marker>
+      <marker id="f5l" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="ml" d="M0,0 L10,5 L0,10 z"/></marker>
+    </defs>
+    <text class="ts" x="6" y="108">h (bf16)</text>
+    <path class="e" d="M6,120 H60" marker-end="url(#f5a)"/>
+    <a href="#x-v4pass"><g class="b ok">
+      <rect x="60" y="95" width="120" height="50" rx="7"/>
+      <text class="tt c" x="120" y="116">in_quant F16</text>
+      <text class="ts c" x="120" y="133">s_pre = 1</text>
+    </g></a>
+    <path class="e" d="M180,120 H255" marker-end="url(#f5a)"/>
+    <a href="#x-onchip"><g class="b mem">
+      <rect x="255" y="95" width="110" height="50" rx="7"/>
+      <text class="tt c" x="310" y="116">x buffers</text>
+      <text class="ts c" x="310" y="133">int16 lanes</text>
+    </g></a>
+    <path class="e" d="M365,120 H1115 V200" marker-end="url(#f5a)"/>
+    <text class="tl c" x="740" y="113">the same q lanes, reused for the rescore</text>
+
+    <!-- slice group -->
+    <rect class="shadow" x="46" y="186" width="640" height="110" rx="10"/>
+    <rect class="shadow" x="38" y="178" width="640" height="110" rx="10"/>
+    <rect class="shadow" x="30" y="170" width="640" height="110" rx="10" style="stroke:currentColor"/>
+    <text class="tt" x="42" y="188">slice s (× 4) · vocab rows s·37,984 …</text>
+    <path class="e" d="M310,145 V200" marker-end="url(#f5a)"/>
+
+    <a href="#x-v4pass"><g class="b mem">
+      <rect x="45" y="200" width="155" height="64" rx="7"/>
+      <text class="tt c" x="122" y="222">DDR bank s</text>
+      <text class="ts c" x="122" y="239">int4 rows + 8-bit a_r</text>
+      <text class="ts c" x="122" y="254">H/128 words per row</text>
+    </g></a>
+    <path class="e l" d="M200,232 H230" marker-end="url(#f5l)"/>
+    <a href="#x-v4pass"><g class="b ok">
+      <rect x="230" y="200" width="160" height="64" rx="7"/>
+      <text class="tt c" x="310" y="222">row_dot (int4)</text>
+      <text class="ts c" x="310" y="239">128 multipliers + tree</text>
+      <text class="ts c" x="310" y="254">1 word / cycle</text>
+    </g></a>
+    <path class="e" d="M390,232 H415" marker-end="url(#f5a)"/>
+    <a href="#x-v4pass"><g class="b ok">
+      <rect x="415" y="200" width="95" height="64" rx="7"/>
+      <text class="tt c" x="462" y="228">× a_r</text>
+      <text class="ts c" x="462" y="246">score_r</text>
+    </g></a>
+    <path class="e" d="M510,232 H535" marker-end="url(#f5a)"/>
+    <a href="#x-topk"><g class="b ok">
+      <rect x="535" y="200" width="120" height="64" rx="7"/>
+      <text class="tt c" x="595" y="222">stream_topk</text>
+      <text class="ts c" x="595" y="239">K = 64, II 1</text>
+      <text class="ts c" x="595" y="254">sorted registers</text>
+    </g></a>
+    <path class="e" d="M655,232 H705" marker-end="url(#f5a)"/>
+    <text class="tl c" x="680" y="224">64 each</text>
+
+    <a href="#x-topk"><g class="b ok">
+      <rect x="705" y="200" width="120" height="64" rx="7"/>
+      <text class="tt c" x="765" y="222">merge top-K</text>
+      <text class="ts c" x="765" y="239">4 lists → best 64</text>
+      <text class="ts c" x="765" y="254">stream_topk</text>
+    </g></a>
+    <path class="e" d="M825,232 H870" marker-end="url(#f5a)"/>
+    <text class="tl c" x="847" y="224">64 ids</text>
+    <a href="#x-rescore"><g class="b mem">
+      <rect x="870" y="200" width="140" height="64" rx="7"/>
+      <text class="tt c" x="940" y="222">DDR · int8 rows</text>
+      <text class="ts c" x="940" y="239">64 rows × H bytes</text>
+      <text class="ts c" x="940" y="254">+ bf16 row scale</text>
+    </g></a>
+    <path class="e l" d="M1010,232 H1045" marker-end="url(#f5l)"/>
+    <a href="#x-rescore"><g class="b ok">
+      <rect x="1045" y="200" width="140" height="64" rx="7"/>
+      <text class="tt c" x="1115" y="222">rescore (int8)</text>
+      <text class="ts c" x="1115" y="239">row_dot × s_c</text>
+      <text class="ts c" x="1115" y="254">exact integers</text>
+    </g></a>
+    <path class="e" d="M1115,264 V300" marker-end="url(#f5a)"/>
+    <a href="#x-rescore"><g class="b ok">
+      <rect x="1045" y="300" width="140" height="64" rx="7"/>
+      <text class="tt c" x="1115" y="322">exact argmax</text>
+      <text class="ts c" x="1115" y="339">88-bit compare</text>
+      <text class="ts c" x="1115" y="354">ties → lower id</text>
+    </g></a>
+    <path class="e" d="M1045,332 H880" marker-end="url(#f5a)"/>
+    <text class="tt r" x="872" y="336">token id → O4 token_loop</text>
+  </svg>
+  </div>
+  <figcaption><b>A cheap int4 pass over all 151,936 vocabulary rows narrows the choice to 64 candidates, which are then scored exactly in int8.</b> Green is lm_head rows from DDR; only the first pass is a big stream (195 MB per token for 4B), and the rescore reads 0.16 MB. Each slice scans a quarter of the vocabulary from its own bank.</figcaption>
+  </figure>
+
+  <div class="cards">
+    <div class="card" id="x-fnorm"><h4>Final RMSNorm <span class="tag y">verified · L1, L7</span></h4>
+      <p>The same operation as the per-layer RMSNorm, with its own γ, applied to the last layer's output. Its result h is the vector the lm_head scores.</p></div>
+    <div class="card" id="x-lmhead"><h4>Why the lm_head needs its own trick</h4>
+      <p>It scores every vocabulary entry: 151,936 rows × H. In bf16 that is 622 MB (1.7B) or 778 MB (4B), more than all the binarized layers together, and it is read on every token. It shares its matrix with the embedding table (tied weights). It isn't binarized; V4 makes it cheap without losing the right answer.</p></div>
+    <div class="card" id="x-v4pass"><h4>First pass: int4 rows <span class="tag y">verified · O2 + row_dot</span></h4>
+      <p>Each row is stored as int4 with an 8-bit row scale a_r: 195 MB per token for 4B. row_dot multiplies 128 int4 weights by int16 lanes per word and sums them exactly; <code>score_r = P4_r · a_r</code>. It streams at 1 word per cycle with no stalls (asserted in the test).</p></div>
+    <div class="card" id="x-topk"><h4>stream_topk and merge <span class="tag y">verified · O1</span></h4>
+      <p>Keeps the 64 best (score, row) pairs in a sorted register list. Each new score is compared with all 64 entries in parallel and inserted in one cycle, so there's no sorting pass and it takes 1 row per cycle. Each slice keeps its own top-64; a second stream_topk merges the 4 lists.</p></div>
+    <div class="card" id="x-rescore"><h4>Rescore and exact argmax <span class="tag y">verified · O2</span></h4>
+      <p>The 64 candidates are scored again with an int8 copy of their rows (64 × 2.5 KB for 4B) times the bf16 row scale. An 88-bit aligned comparator picks the best; ties go to the lower id. The int4 pass never loses the right answer: the true best row ranks at most 19th in it (recall@64 = 100%).</p></div>
+    <div class="card" id="x-acc"><h4>Result, and what it can't do</h4>
+      <p>V4 picks the same token as fp32 math 99.0% of the time (512 real tokens). That matches a full int8 lm_head and beats the GPU's bf16 (97.5%). A 1-bit sign first pass fails: only 22% of the true answers make its top-64. Decoding is greedy (argmax only); this design has no temperature or top-p sampling.</p></div>
+  </div>
+</section>
+
+<!-- ============================================================ TIME -->
+<section id="time">
+  <h2>Where the time goes</h2>
+  <p>In decode, time ≈ bytes ÷ bandwidth. The two charts turn the streams in Fig. 1–5 into time. They are projections (upper bounds), assuming all four banks share every stream equally at ~58 GB/s.</p>
+
+  <h3>One layer's DDR stream, in order (Qwen3-1.7B, 1.0 bpw, 2k context)</h3>
+  <div id="chartLayer" class="chart" role="img" aria-label="Horizontal stacked bar of one layer's DDR reads in time order: q, k, v weight records, then the KV cache read, then o, gate, up and down weight records; 179 microseconds in total."></div>
+  <p class="muted">10.4 MB per layer → 179 µs. Over 28 layers that's 5.0 ms, plus 2.7 ms for the lm_head ≈ 7.7 ms per token (≈130 tok/s ceiling). The KV read sits in the middle of the layer and is already 41% of its bytes at 2k context.</p>
+
+  <h3>One token's time vs context length (Qwen3-4B, 0.55 bpw, int8 KV, V4 lm_head)</h3>
+  <div id="chartCtx" class="chart tall" role="img" aria-label="Stacked bars of milliseconds per token for context lengths 512 to 32k: fixed weights and lm_head time, and KV time that grows linearly; tokens per second fall from about 121 to 20."></div>
+  <p class="muted">Weights and lm_head are fixed costs per token. The KV cache grows with every token of context: it outweighs the weights beyond ≈3.3k tokens, and weights + lm_head together beyond ≈5.9k.</p>
+  <details><summary>Table view</summary><div class="tablewrap"><table id="ctxTable"></table></div></details>
+</section>
+
+<!-- ============================================================ FORMATS -->
+<section id="formats">
+  <h2>Number formats along the pipeline</h2>
+  <div class="tablewrap">
+  <table>
+    <tr><th>Where</th><th>Format</th><th>Why</th></tr>
+    <tr><td>Between ops (x, h, q, k, v, linear outputs, skip path)</td><td>bf16</td><td>the model's own format; converted once per vector at each linear</td></tr>
+    <tr><td>Linear input lanes (stage a)</td><td><b>F16</b>: int16, one power-of-two exponent per vector · <b>F8X</b>: int8, exponent per 32 inputs (0–8 shift)</td><td>the two implementations compared in the report (tracker C1)</td></tr>
+    <tr><td>Weights of the 7 linears</td><td>1-bit signs (V, U) + bf16 s_pre, s_post</td><td>NanoQuant binary factorization, no s_mid</td></tr>
+    <tr><td>z (GEMV #1 result)</td><td>30-bit integer, exact</td><td>not requantized: that would need a barrier between the GEMVs</td></tr>
+    <tr><td>y (GEMV #2 accumulators)</td><td>40-bit per slice, 42-bit after the 4-slice sum</td><td>worst-case widths, so overflow is impossible</td></tr>
+    <tr><td>KV cache</td><td>int8 after the FWHT, + bf16 scale per token per head</td><td>int4 K fails (26–27% median error)</td></tr>
+    <tr><td>Attention internals</td><td>q int16 lanes; logit T 32-bit with 10 fraction bits; 2<sup>x</sup> table 17-bit; sum l 32-bit</td><td>exact integer pipeline, rounding only at the end</td></tr>
+    <tr><td>lm_head first pass</td><td>int4 + 8-bit row scale</td><td>4× fewer bytes than bf16, 100% recall@64</td></tr>
+    <tr><td>lm_head rescore</td><td>int8 + bf16 row scale (64 rows)</td><td>exact on the candidates</td></tr>
+    <tr><td>Embedding table</td><td>bf16</td><td>one row per token (5 KB), negligible</td></tr>
+  </table>
+  </div>
+</section>
+
+<!-- ============================================================ STATUS -->
+<section id="status">
+  <h2>What is built and what is next</h2>
+  <div class="tablewrap">
+  <table>
+    <tr><th>Units</th><th>Role in the pipeline</th><th>Status</th></tr>
+    <tr><td>U1 sign_addtree, U2 sign_accum, U3a in_quant, U3e out_conv, U4 lowrank_linear / lowrank_slice</td><td>every linear (Fig. 3)</td><td><span class="tag y">verified</span> bit-exact, II 1, 0 stalls; synthesis todo</td></tr>
+    <tr><td>L4 attn_head + kv_cache</td><td>attention (Fig. 4)</td><td><span class="tag y">verified</span> core bit-exact; KV addressing in DDR (65-word blocks of 16 tokens), 2 KV heads per channel</td></tr>
+    <tr><td>O1 stream_topk, O2 v4_lmhead + row_dot</td><td>lm_head (Fig. 5)</td><td><span class="tag y">verified</span></td></tr>
+    <tr><td>O3 embed_fetch, O4 token_loop (token_ctrl)</td><td>token loop (Fig. 1)</td><td><span class="tag y">verified</span> with mock engines at NL 4 and 28</td></tr>
+    <tr><td>L1 rmsnorm, L2 rope, L3 fwht + KV quantizer, L5 skip-add / SiLU·mul (ew_bf16), L6 slice_reduce</td><td>the glue between linears (Fig. 2)</td><td><span class="tag y">verified</span> bit-exact vs the golden layer (G6)</td></tr>
+    <tr><td>M1 ddr_model, M2 weight_streamer, M3 performance test</td><td>memory side</td><td><span class="tag y">verified</span> one 1.7B layer: 33.4k cycles at 14.5 GB/s per channel, DDR busy 95%</td></tr>
+    <tr><td>G6 golden layer, L7 decoder_layer, O5 accel_core end to end</td><td>integration (Fig. 1–5)</td><td><span class="tag y">verified</span> L7 bit-exact on real layers 0–1; O5: generated ids bit-exact on a 2-layer, 1,024-token model. Perplexity of the full model: todo</td></tr>
+    <tr><td>B1 board layer (accel_axi: AXI4-Lite control, 4 AXI4 masters; Vitis top accel_u250)</td><td>host interface (Fig. 1)</td><td><span class="tag y">simulated</span> on AXI memory models with random stalls and interleaving; kernel.xml / packaging untested (no Vivado)</td></tr>
+    <tr><td>B2–B5 placement, host code, board runs; S1–S3 synthesis and measurements</td><td>U250, tok/s and power</td><td><span class="tag p">to build</span> needs Vivado and board access; the full-vocabulary lm_head split over 4 channels is also open</td></tr>
+  </table>
+  </div>
+  <p class="back"><a href="#fig1">↑ back to Fig. 1</a></p>
+</section>
+
+<footer>
+  Generated 2026-11-30, status updated 2026-12-03, from the project's tracker, format spec, RTL headers and sizing files. Projected numbers (bytes, tok/s) are bandwidth ceilings, not measurements. Status: <code>hw/PROGRESS.md</code>.
+</footer>
+</div>
+
+<script>
+(function(){
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const BW = 58e9;                       // bytes/s, 4 DDR4 channels
+  const cfg = {displaylogo:false, responsive:true, modeBarButtonsToRemove:['lasso2d','select2d']};
+
+  function base(){
+    return {
+      paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)',
+      font:{family:'system-ui,-apple-system,"Segoe UI",Roboto,sans-serif', size:12, color:css('--text-2')},
+      hoverlabel:{bgcolor:css('--surface'), bordercolor:css('--border'), font:{color:css('--text')}},
+      legend:{orientation:'h', x:0, y:1.12, font:{color:css('--text-2')}},
+      barcornerradius:4
+    };
+  }
+
+  // ---------- chart 1: one layer, Qwen3-1.7B, 1.0 bpw, 2k ctx
+  const seg = [ // name, short label, kind, bytes  (weights: R*(IN+OUT)/8; KV: 2048 tok * 8 heads * (2*128 + 2*2) B)
+    ['q_proj records','q','w',507904], ['k_proj records','k','w',245760], ['v_proj records','v','w',245760],
+    ['KV cache read (2,048 tokens)','KV read','k',4259840],
+    ['o_proj records','o','w',507904], ['gate_proj records','gate','w',1540096],
+    ['up_proj records','up','w',1540096], ['down_proj records','down','w',1540096]];
+
+  function drawLayer(){
+    const surf = css('--surface'), colW = css('--s1'), colK = css('--s2');
+    const shown = {w:false,k:false};
+    let x0 = 0; const ann = [];
+    const traces = seg.map(([name,lab,kind,b])=>{
+      const us = b/BW*1e6;
+      ann.push({x:x0+us/2, y:0.325, yref:'y', yanchor:'bottom', text:lab, showarrow:false, font:{size:11,color:css('--text-2')}, yshift:3});
+      x0 += us;
+      const t = {type:'bar', orientation:'h', y:['layer'], x:[us], name: kind==='w'?'weight records':'KV cache read',
+        legendgroup:kind, showlegend:!shown[kind],
+        marker:{color: kind==='w'?colW:colK, line:{color:surf,width:2}},
+        customdata:[[name,(b/1e6).toFixed(3),Math.round(b/4/64)]],
+        hovertemplate:'%{customdata[0]}<br>%{x:.1f} µs · %{customdata[1]} MB<br>%{customdata[2]} words per bank<extra></extra>'};
+      shown[kind]=true; return t;
+    });
+    const L = Object.assign(base(), {barmode:'stack', height:230, margin:{l:10,r:20,t:58,b:44},
+      xaxis:{title:{text:'µs per layer at ~58 GB/s', font:{size:12}}, gridcolor:css('--grid'), zeroline:false, color:css('--text-2')},
+      yaxis:{visible:false, range:[-0.5,0.62]}, annotations:ann, bargap:0.35});
+    Plotly.react('chartLayer', traces, L, cfg);
+  }
+
+  // ---------- chart 2: time per token vs context, Qwen3-4B
+  const ctx = [512,1024,2048,4096,8192,16384,32768];
+  const lab = ['512','1k','2k','4k','8k','16k','32k'];
+  const W_MB = 246.84, LM_MB = 194.63 + 0.164, KV_MB_PER_TOK = 0.07488;   // u250_sizing.json + tracker (int8 KV, V4)
+  function drawCtx(){
+    const surf = css('--surface');
+    const kv = ctx.map(c=>KV_MB_PER_TOK*c);
+    const ms = mb => mb/(BW/1e6)*1e3;
+    const mk = (name, mbs, col) => ({type:'bar', x:lab, y:mbs.map(ms), name,
+      marker:{color:col, line:{color:surf,width:2}}, customdata:mbs.map(v=>v.toFixed(1)),
+      hovertemplate:name+'<br>context %{x}: %{y:.2f} ms · %{customdata} MB<extra></extra>'});
+    const tr = [ mk('weight records', ctx.map(()=>W_MB), css('--s1')),
+                 mk('lm_head (V4)', ctx.map(()=>LM_MB), css('--s3')),
+                 mk('KV cache read', kv, css('--s2')) ];
+    const tot = ctx.map((c,i)=>W_MB+LM_MB+kv[i]);
+    const ann = tot.map((t,i)=>({x:i, y:ms(t), text:(58000/t).toFixed(0)+' tok/s', showarrow:false, yshift:12, font:{size:11,color:css('--text')}}));
+    const L = Object.assign(base(), {barmode:'stack', height:420, margin:{l:56,r:16,t:40,b:50}, bargap:0.32,
+      xaxis:{type:'category', title:{text:'context length (tokens)'}, color:css('--text-2')},
+      legend:Object.assign(base().legend, {traceorder:'normal'}),
+      yaxis:{title:{text:'ms per token'}, gridcolor:css('--grid'), zeroline:false, color:css('--text-2')},
+      annotations:ann});
+    Plotly.react('chartCtx', tr, L, cfg);
+    // table view
+    let h = '<tr><th>context</th><th class="num">weights ms</th><th class="num">lm_head ms</th><th class="num">KV ms</th><th class="num">MB / token</th><th class="num">tok/s ceiling</th></tr>';
+    ctx.forEach((c,i)=>{ h += `<tr><td>${lab[i]}</td><td class="num">${ms(W_MB).toFixed(2)}</td><td class="num">${ms(LM_MB).toFixed(2)}</td><td class="num">${ms(kv[i]).toFixed(2)}</td><td class="num">${tot[i].toFixed(0)}</td><td class="num">${(58000/tot[i]).toFixed(0)}</td></tr>`; });
+    document.getElementById('ctxTable').innerHTML = h;
+  }
+
+  function drawAll(){ if(window.Plotly){ drawLayer(); drawCtx(); } }
+  drawAll();
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawAll);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,303 @@
+{
+ "model_dir": "C:\\Users\\konst\\nq_runs\\models\\Qwen3-1.7B-Base-ctx2048",
+ "checkpoint": "C:\\Users\\konst\\nq_runs\\qwen3-1.7b-nq-1bit.pt",
+ "tokens": 512,
+ "dataset": "wikitext2 test, first tokens",
+ "layers": {
+  "model.layers.0.self_attn.q_proj": {
+   "file": "L0_q_proj.npz",
+   "in": 2048,
+   "out": 2048,
+   "rank": 992,
+   "has_s_mid": false,
+   "tensors": {
+    "V": [
+     "int8",
+     [
+      992,
+      2048
+     ]
+    ],
+    "U": [
+     "int8",
+     [
+      2048,
+      992
+     ]
+    ],
+    "s_pre": [
+     "bf16",
+     [
+      2048
+     ]
+    ],
+    "s_post": [
+     "bf16",
+     [
+      2048
+     ]
+    ],
+    "x": [
+     "bf16",
+     [
+      512,
+      2048
+     ]
+    ],
+    "y_torch": [
+     "bf16",
+     [
+      512,
+      2048
+     ]
+    ],
+    "y_fp32": [
+     "float32",
+     [
+      512,
+      2048
+     ]
+    ]
+   },
+   "rel_err_torch_vs_fp32": 0.002767485799267888,
+   "x_absmax": 2.109375,
+   "x_rms": 0.10662300139665604
+  },
+  "model.layers.0.self_attn.k_proj": {
+   "file": "L0_k_proj.npz",
+   "in": 2048,
+   "out": 1024,
+   "rank": 640,
+   "has_s_mid": false,
+   "tensors": {
+    "V": [
+     "int8",
+     [
+      640,
+      2048
+     ]
+    ],
+    "U": [
+     "int8",
+     [
+      1024,
+      640
+     ]
+    ],
+    "s_pre": [
+     "bf16",
+     [
+      2048
+     ]
+    ],
+    "s_post": [
+     "bf16",
+     [
+      1024
+     ]
+    ],
+    "x": [
+     "bf16",
+     [
+      512,
+      2048
+     ]
+    ],
+    "y_torch": [
+     "bf16",
+     [
+      512,
+      1024
+     ]
+    ],
+    "y_fp32": [
+     "float32",
+     [
+      512,
+      1024
+     ]
+    ]
+   },
+   "rel_err_torch_vs_fp32": 0.00258150277659297,
+   "x_absmax": 2.109375,
+   "x_rms": 0.10662300139665604
+  },
+  "model.layers.0.mlp.gate_proj": {
+   "file": "L0_gate_proj.npz",
+   "in": 2048,
+   "out": 6144,
+   "rank": 1504,
+   "has_s_mid": false,
+   "tensors": {
+    "V": [
+     "int8",
+     [
+      1504,
+      2048
+     ]
+    ],
+    "U": [
+     "int8",
+     [
+      6144,
+      1504
+     ]
+    ],
+    "s_pre": [
+     "bf16",
+     [
+      2048
+     ]
+    ],
+    "s_post": [
+     "bf16",
+     [
+      6144
+     ]
+    ],
+    "x": [
+     "bf16",
+     [
+      512,
+      2048
+     ]
+    ],
+    "y_torch": [
+     "bf16",
+     [
+      512,
+      6144
+     ]
+    ],
+    "y_fp32": [
+     "float32",
+     [
+      512,
+      6144
+     ]
+    ]
+   },
+   "rel_err_torch_vs_fp32": 0.0030441582202911377,
+   "x_absmax": 5.34375,
+   "x_rms": 0.1775028258562088
+  },
+  "model.layers.3.mlp.down_proj": {
+   "file": "L3_down_proj.npz",
+   "in": 6144,
+   "out": 2048,
+   "rank": 1504,
+   "has_s_mid": false,
+   "tensors": {
+    "V": [
+     "int8",
+     [
+      1504,
+      6144
+     ]
+    ],
+    "U": [
+     "int8",
+     [
+      2048,
+      1504
+     ]
+    ],
+    "s_pre": [
+     "bf16",
+     [
+      6144
+     ]
+    ],
+    "s_post": [
+     "bf16",
+     [
+      2048
+     ]
+    ],
+    "x": [
+     "bf16",
+     [
+      512,
+      6144
+     ]
+    ],
+    "y_torch": [
+     "bf16",
+     [
+      512,
+      2048
+     ]
+    ],
+    "y_fp32": [
+     "float32",
+     [
+      512,
+      2048
+     ]
+    ]
+   },
+   "rel_err_torch_vs_fp32": 0.0027635726146399975,
+   "x_absmax": 33.5,
+   "x_rms": 0.4588078558444977
+  },
+  "model.layers.27.mlp.down_proj": {
+   "file": "L27_down_proj.npz",
+   "in": 6144,
+   "out": 2048,
+   "rank": 1504,
+   "has_s_mid": false,
+   "tensors": {
+    "V": [
+     "int8",
+     [
+      1504,
+      6144
+     ]
+    ],
+    "U": [
+     "int8",
+     [
+      2048,
+      1504
+     ]
+    ],
+    "s_pre": [
+     "bf16",
+     [
+      6144
+     ]
+    ],
+    "s_post": [
+     "bf16",
+     [
+      2048
+     ]
+    ],
+    "x": [
+     "bf16",
+     [
+      512,
+      6144
+     ]
+    ],
+    "y_torch": [
+     "bf16",
+     [
+      512,
+      2048
+     ]
+    ],
+    "y_fp32": [
+     "float32",
+     [
+      512,
+      2048
+     ]
+    ]
+   },
+   "rel_err_torch_vs_fp32": 0.002872087527066469,
+   "x_absmax": 3344.0,
+   "x_rms": 49.267494201660156
+  }
+ }
+}

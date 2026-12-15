@@ -1,0 +1,298 @@
+{
+ "Qwen3-1.7B": {
+  "params_body_G": 1.409286144,
+  "scales_MB": 2.179072,
+  "lm_MB": {
+   "bf16": 622.329856,
+   "int4_g128": 160.444416,
+   "V4_signs+K": 39.461632
+  },
+  "kv_MB_ctx2048": {
+   "bf16": 234.881024,
+   "int4": 60.555264
+  },
+  "bf16_model_GB": 4.063232,
+  "bpw": {
+   "0.55": {
+    "body_MB": 94.158848,
+    "body_adds_G": 0.735838208,
+    "MB_per_token": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": 951.369728,
+     "B step-1 formats (int4 lm_head, int4 KV)": 315.158528,
+     "C B + V4 sign-pass lm_head": 194.175744,
+     "D C + 40 MB pinned on chip": 154.175744
+    },
+    "tok_s": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": {
+      "1 DDR ch (14.5 GB/s)": 15.241182868496736,
+      "4 DDR ch (58 GB/s)": 60.964731473986944
+     },
+     "B step-1 formats (int4 lm_head, int4 KV)": {
+      "1 DDR ch (14.5 GB/s)": 46.00859158727889,
+      "4 DDR ch (58 GB/s)": 184.03436634911557
+     },
+     "C B + V4 sign-pass lm_head": {
+      "1 DDR ch (14.5 GB/s)": 74.67462053344829,
+      "4 DDR ch (58 GB/s)": 298.69848213379316
+     },
+     "D C + 40 MB pinned on chip": {
+      "1 DDR ch (14.5 GB/s)": 94.04851647740387,
+      "4 DDR ch (58 GB/s)": 376.19406590961546
+     }
+    },
+    "adder_lanes_at_best": 1312.9212225065269
+   },
+   "1.0": {
+    "body_MB": 173.75232,
+    "body_adds_G": 1.372585984,
+    "MB_per_token": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": 1030.9632,
+     "B step-1 formats (int4 lm_head, int4 KV)": 394.752,
+     "C B + V4 sign-pass lm_head": 273.76921600000003,
+     "D C + 40 MB pinned on chip": 233.76921600000003
+    },
+    "tok_s": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": {
+      "1 DDR ch (14.5 GB/s)": 14.064517530790626,
+      "4 DDR ch (58 GB/s)": 56.258070123162504
+     },
+     "B step-1 formats (int4 lm_head, int4 KV)": {
+      "1 DDR ch (14.5 GB/s)": 36.73192282749676,
+      "4 DDR ch (58 GB/s)": 146.92769130998704
+     },
+     "C B + V4 sign-pass lm_head": {
+      "1 DDR ch (14.5 GB/s)": 52.96431867635549,
+      "4 DDR ch (58 GB/s)": 211.85727470542196
+     },
+     "D C + 40 MB pinned on chip": {
+      "1 DDR ch (14.5 GB/s)": 62.026986478835596,
+      "4 DDR ch (58 GB/s)": 248.10794591534238
+     }
+    },
+    "adder_lanes_at_best": 1392.5066006980148
+   }
+  }
+ },
+ "Qwen3-4B": {
+  "params_body_G": 3.63331584,
+  "scales_MB": 4.128768,
+  "lm_MB": {
+   "bf16": 777.91232,
+   "int4_g128": 200.55552,
+   "V4_signs+K": 49.251072
+  },
+  "kv_MB_ctx2048": {
+   "bf16": 301.989888,
+   "int4": 77.856768
+  },
+  "bf16_model_GB": 8.82245632,
+  "bpw": {
+   "0.55": {
+    "body_MB": 246.841344,
+    "body_adds_G": 1.941700608,
+    "MB_per_token": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": 1326.7435520000001,
+     "B step-1 formats (int4 lm_head, int4 KV)": 525.253632,
+     "C B + V4 sign-pass lm_head": 373.949184,
+     "D C + 40 MB pinned on chip": 333.949184
+    },
+    "tok_s": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": {
+      "1 DDR ch (14.5 GB/s)": 10.929014863604928,
+      "4 DDR ch (58 GB/s)": 43.716059454419714
+     },
+     "B step-1 formats (int4 lm_head, int4 KV)": {
+      "1 DDR ch (14.5 GB/s)": 27.6057110634125,
+      "4 DDR ch (58 GB/s)": 110.42284425365
+     },
+     "C B + V4 sign-pass lm_head": {
+      "1 DDR ch (14.5 GB/s)": 38.7753219432082,
+      "4 DDR ch (58 GB/s)": 155.1012877728328
+     },
+     "D C + 40 MB pinned on chip": {
+      "1 DDR ch (14.5 GB/s)": 43.41977969917723,
+      "4 DDR ch (58 GB/s)": 173.6791187967089
+     }
+    },
+    "adder_lanes_at_best": 1349.288045612752
+   },
+   "1.0": {
+    "body_MB": 447.971328,
+    "body_adds_G": 3.55074048,
+    "MB_per_token": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": 1527.873536,
+     "B step-1 formats (int4 lm_head, int4 KV)": 726.383616,
+     "C B + V4 sign-pass lm_head": 575.0791680000001,
+     "D C + 40 MB pinned on chip": 535.0791680000001
+    },
+    "tok_s": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": {
+      "1 DDR ch (14.5 GB/s)": 9.490314255956848,
+      "4 DDR ch (58 GB/s)": 37.96125702382739
+     },
+     "B step-1 formats (int4 lm_head, int4 KV)": {
+      "1 DDR ch (14.5 GB/s)": 19.961903986556877,
+      "4 DDR ch (58 GB/s)": 79.8476159462275
+     },
+     "C B + V4 sign-pass lm_head": {
+      "1 DDR ch (14.5 GB/s)": 25.2139197641741,
+      "4 DDR ch (58 GB/s)": 100.8556790566964
+     },
+     "D C + 40 MB pinned on chip": {
+      "1 DDR ch (14.5 GB/s)": 27.09879372466991,
+      "4 DDR ch (58 GB/s)": 108.39517489867964
+     }
+    },
+    "adder_lanes_at_best": 1423.4803544684685
+   }
+  }
+ },
+ "Qwen3-8B": {
+  "params_body_G": 6.945767424,
+  "scales_MB": 5.455872,
+  "lm_MB": {
+   "bf16": 1244.659712,
+   "int4_g128": 320.888832,
+   "V4_signs+K": 78.619392
+  },
+  "kv_MB_ctx2048": {
+   "bf16": 301.989888,
+   "int4": 77.856768
+  },
+  "bf16_model_GB": 16.380854272,
+  "bpw": {
+   "0.55": {
+    "body_MB": 472.891392,
+    "body_adds_G": 3.73948416,
+    "MB_per_token": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": 2019.540992,
+     "B step-1 formats (int4 lm_head, int4 KV)": 871.636992,
+     "C B + V4 sign-pass lm_head": 629.367552,
+     "D C + 40 MB pinned on chip": 589.367552
+    },
+    "tok_s": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": {
+      "1 DDR ch (14.5 GB/s)": 7.179849311026017,
+      "4 DDR ch (58 GB/s)": 28.71939724410407
+     },
+     "B step-1 formats (int4 lm_head, int4 KV)": {
+      "1 DDR ch (14.5 GB/s)": 16.635365562823658,
+      "4 DDR ch (58 GB/s)": 66.54146225129463
+     },
+     "C B + V4 sign-pass lm_head": {
+      "1 DDR ch (14.5 GB/s)": 23.03900154039082,
+      "4 DDR ch (58 GB/s)": 92.15600616156328
+     },
+     "D C + 40 MB pinned on chip": {
+      "1 DDR ch (14.5 GB/s)": 24.60264388630611,
+      "4 DDR ch (58 GB/s)": 98.41057554522445
+     }
+    },
+    "adder_lanes_at_best": 1430.8287591192893
+   },
+   "1.0": {
+    "body_MB": 863.35488,
+    "body_adds_G": 6.863192064,
+    "MB_per_token": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": 2410.00448,
+     "B step-1 formats (int4 lm_head, int4 KV)": 1262.10048,
+     "C B + V4 sign-pass lm_head": 1019.8310399999999,
+     "D C + 40 MB pinned on chip": 979.8310399999999
+    },
+    "tok_s": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": {
+      "1 DDR ch (14.5 GB/s)": 6.0165863260138,
+      "4 DDR ch (58 GB/s)": 24.0663453040552
+     },
+     "B step-1 formats (int4 lm_head, int4 KV)": {
+      "1 DDR ch (14.5 GB/s)": 11.488784157660728,
+      "4 DDR ch (58 GB/s)": 45.95513663064291
+     },
+     "C B + V4 sign-pass lm_head": {
+      "1 DDR ch (14.5 GB/s)": 14.218041451258438,
+      "4 DDR ch (58 GB/s)": 56.87216580503375
+     },
+     "D C + 40 MB pinned on chip": {
+      "1 DDR ch (14.5 GB/s)": 14.798469744334698,
+      "4 DDR ch (58 GB/s)": 59.19387897733879
+     }
+    },
+    "adder_lanes_at_best": 1476.990262048989
+   }
+  }
+ },
+ "Qwen3-14B": {
+  "params_body_G": 13.2120576,
+  "scales_MB": 8.02816,
+  "lm_MB": {
+   "bf16": 1555.82464,
+   "int4_g128": 401.11104,
+   "V4_signs+K": 98.198272
+  },
+  "kv_MB_ctx2048": {
+   "bf16": 335.54432,
+   "int4": 86.50752
+  },
+  "bf16_model_GB": 29.53576448,
+  "bpw": {
+   "0.55": {
+    "body_MB": 900.95616,
+    "body_adds_G": 7.143424,
+    "MB_per_token": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": 2792.32512,
+     "B step-1 formats (int4 lm_head, int4 KV)": 1388.57472,
+     "C B + V4 sign-pass lm_head": 1085.661952,
+     "D C + 40 MB pinned on chip": 1045.661952
+    },
+    "tok_s": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": {
+      "1 DDR ch (14.5 GB/s)": 5.192805055594672,
+      "4 DDR ch (58 GB/s)": 20.771220222378687
+     },
+     "B step-1 formats (int4 lm_head, int4 KV)": {
+      "1 DDR ch (14.5 GB/s)": 10.442362079010051,
+      "4 DDR ch (58 GB/s)": 41.769448316040204
+     },
+     "C B + V4 sign-pass lm_head": {
+      "1 DDR ch (14.5 GB/s)": 13.355906940726978,
+      "4 DDR ch (58 GB/s)": 53.42362776290791
+     },
+     "D C + 40 MB pinned on chip": {
+      "1 DDR ch (14.5 GB/s)": 13.866814195798531,
+      "4 DDR ch (58 GB/s)": 55.467256783194124
+     }
+    },
+    "adder_lanes_at_best": 1464.58265242494
+   },
+   "1.0": {
+    "body_MB": 1648.06656,
+    "body_adds_G": 13.1203072,
+    "MB_per_token": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": 3539.43552,
+     "B step-1 formats (int4 lm_head, int4 KV)": 2135.68512,
+     "C B + V4 sign-pass lm_head": 1832.772352,
+     "D C + 40 MB pinned on chip": 1792.772352
+    },
+    "tok_s": {
+     "A plan-as-written (bf16 lm_head, bf16 KV)": {
+      "1 DDR ch (14.5 GB/s)": 4.096698447553581,
+      "4 DDR ch (58 GB/s)": 16.386793790214323
+     },
+     "B step-1 formats (int4 lm_head, int4 KV)": {
+      "1 DDR ch (14.5 GB/s)": 6.789390376049443,
+      "4 DDR ch (58 GB/s)": 27.157561504197773
+     },
+     "C B + V4 sign-pass lm_head": {
+      "1 DDR ch (14.5 GB/s)": 7.911511751133181,
+      "4 DDR ch (58 GB/s)": 31.646047004532726
+     },
+     "D C + 40 MB pinned on chip": {
+      "1 DDR ch (14.5 GB/s)": 8.088031915387326,
+      "4 DDR ch (58 GB/s)": 32.352127661549304
+     }
+    },
+    "adder_lanes_at_best": 1498.789907264255
+   }
+  }
+ }
+}

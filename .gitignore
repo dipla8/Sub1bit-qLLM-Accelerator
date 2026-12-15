@@ -1,0 +1,24 @@
+# Whitelist: only the hardware work is tracked. Papers, reference clones, decks,
+# NanoQuant runs and notes stay local.
+/*
+!/.gitignore
+!/README.md
+!/hw/
+
+!/reports/
+/reports/*
+!/reports/inference_pipeline.html
+
+!/analysis/
+/analysis/*
+!/analysis/u250_sizing.py
+!/analysis/u250_sizing.json
+
+# Generated / large
+__pycache__/
+*.pyc
+*.npz
+sim_build/
+results.xml
+*.vcd
+*.fst
