@@ -16,7 +16,7 @@ import layer_golden as LG  # noqa: E402
 N = int(os.environ.get("N", "2048"))
 PL = 32
 NB = N // PL
-LAT = NB + 34                 # final input beat -> first output beat (rmsnorm.sv header)
+LAT = NB + 51                 # final input beat -> first output beat (rmsnorm.sv header)
 
 
 def vec_beats(xs, ws):
@@ -65,7 +65,7 @@ def random_set(rng, n):
 
 @cocotb.test()
 async def full_rate_latency(dut):
-    """Back-to-back vectors at full rate: bit-exact, latency NB + 34, output beats of a vector back to back."""
+    """Back-to-back vectors at full rate: bit-exact, latency NB + 51, output beats of a vector back to back."""
     await start(dut)
     xs, ws = random_set(np.random.default_rng(1), 8)
     tin, tout = await run(dut, xs, ws, 1.0, 1.0, 10)

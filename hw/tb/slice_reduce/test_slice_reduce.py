@@ -1,5 +1,5 @@
 """L6 slice_reduce: NS slices' y words (LANES x 40-bit signed partial sums + e_z) -> OL-lane beats of the exact sum.
-Each slice presents its words independently (random gaps); the unit takes a word only from all slices together."""
+Each slice presents its words independently (random gaps) and holds a word until the unit has read its last beat."""
 import random
 import sys
 from pathlib import Path
@@ -14,7 +14,7 @@ from bf16tb import pack  # noqa: E402
 NS, LANES, YW, OL, EW = 4, 512, 40, 32, 12
 OW = YW + 2
 NBW = LANES // OL
-LAT = 3                          # word taken -> its first beat (slice_reduce.sv header)
+LAT = 3 + 4                      # word there -> its first beat: XL + 4 (slice_reduce.sv header)
 
 
 async def drive_slices(dut, words, ezs, p_valid, rng, times):
@@ -71,19 +71,21 @@ async def run(dut, nw, p_valid, p_ready, seed):
     return tin, tout
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=200, timeout_unit="us")
 async def full_rate_latency(dut):
-    """All slices always valid: bit-exact, latency 3, a word every LANES/OL cycles, beats back to back."""
+    """All slices always valid: bit-exact, latency XL + 4, a word every LANES/OL cycles, beats back to back."""
     await start(dut, low=("s_valid", "m_ready"))
     tin, tout = await run(dut, 6, 1.0, 1.0, 1)
     for k in range(len(tin)):
-        assert tout[k * NBW] - tin[k] == LAT, f"word {k}: latency {tout[k * NBW] - tin[k]}"
+        lat = tout[k * NBW] - (tin[k] - (NBW - 1))              # tin: the word's last beat leaves the slice
+        assert lat == LAT, f"word {k}: latency {lat}"
     assert all(b - a == NBW for a, b in zip(tin, tin[1:])), f"word period {[b - a for a, b in zip(tin, tin[1:])]}"
     assert all(b - a == 1 for a, b in zip(tout, tout[1:])), "output beats not back to back"
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=200, timeout_unit="us")
 async def skewed_slices(dut):
-    """Slices arrive at different times, slow consumer."""
+    """Slices arrive at different times; slow consumers, down to one that lets every FIFO fill up."""
     await start(dut, low=("s_valid", "m_ready"))
-    await run(dut, 8, 0.3, 0.5, 2)
+    for i, (p_valid, p_ready) in enumerate(((0.3, 0.5), (0.05, 1.0), (1.0, 0.1), (0.1, 0.9))):
+        await run(dut, 8, p_valid, p_ready, 2 + i)

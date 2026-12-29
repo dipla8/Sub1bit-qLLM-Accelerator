@@ -36,7 +36,9 @@ lint U4_F8X_DOWN lowrank_linear "$F8X -GIN=6144 -GOUT=2048 -GRS=376" $U4
 lint O1_K64 stream_topk "" "$RTL/stream_topk.sv"
 lint O1_K1 stream_topk "-GK=1" "$RTL/stream_topk.sv"
 lint O2_rowdot row_dot "" "$RTL/addtree_pipe.sv" "$RTL/sync_fifo.sv" "$RTL/row_dot.sv"
-lint O2_v4 v4_lmhead "" "$RTL/addtree_pipe.sv" "$RTL/sync_fifo.sv" "$RTL/in_quant.sv" "$RTL/row_dot.sv" "$RTL/stream_topk.sv" "$RTL/v4_lmhead.sv"
+LMH="$RTL/addtree_pipe.sv $RTL/sync_fifo.sv $RTL/in_quant.sv $RTL/row_dot.sv $RTL/stream_topk.sv $RTL/exact_max.sv $RTL/v4_lmhead.sv $RTL/lm_head.sv"
+lint O2_NCH4 lm_head "" $LMH
+lint O2_NCH1 lm_head "-GNCH=1" $LMH
 lint L4_k8v8 attn_head "" "$RTL/addtree_pipe.sv" "$RTL/sync_fifo.sv" "$RTL/in_quant.sv" "$RTL/attn_head.sv"
 lint L4_k4v4 attn_head "-GKW=4 -GVW=4" "$RTL/addtree_pipe.sv" "$RTL/sync_fifo.sv" "$RTL/in_quant.sv" "$RTL/attn_head.sv"
 TOK="$RTL/sync_fifo.sv $RTL/embed_fetch.sv $RTL/token_loop.sv $RTL/token_ctrl.sv"
@@ -52,16 +54,22 @@ lint L5_silu ew_bf16 "-GOP=1" $B "$RTL/ew_bf16.sv"
 lint L6 slice_reduce "" "$RTL/sync_fifo.sv" "$RTL/slice_reduce.sv"
 lint L4_kv kv_cache "" "$RTL/kv_cache.sv"
 lint M1 ddr_model "" "$RTL/sync_fifo.sv" "$RTL/ddr_model.sv"
-lint M2 weight_streamer "" "$RTL/sync_fifo.sv" "$RTL/weight_streamer.sv"
+WS="$RTL/sync_fifo.sv $RTL/uram_sdp.sv $RTL/weight_streamer.sv"
+lint M2 weight_streamer "" $WS
+lint M2_oc7 weight_streamer "-GNWORDS=670208 -GOCN=7" $WS
 lint L7_bufrd buf_reader "" "$RTL/sync_fifo.sv" "$RTL/buf_reader.sv"
-L7="$B $RTL/addtree_pipe.sv $RTL/sign_addtree.sv $RTL/sign_accum.sv $RTL/in_quant.sv $RTL/out_conv.sv $RTL/lowrank_slice.sv $RTL/slice_reduce.sv $RTL/rmsnorm.sv $RTL/rope.sv $RTL/fwht.sv $RTL/ew_bf16.sv $RTL/attn_head.sv $RTL/kv_cache.sv $RTL/buf_reader.sv"
+lint L7_bram bram_sdp "-GDEPTH=17920" "$RTL/bram_sdp.sv"
+L7="$B $RTL/addtree_pipe.sv $RTL/sign_addtree.sv $RTL/sign_accum.sv $RTL/in_quant.sv $RTL/out_conv.sv $RTL/lowrank_slice.sv $RTL/slice_reduce.sv $RTL/rmsnorm.sv $RTL/rope.sv $RTL/fwht.sv $RTL/ew_bf16.sv $RTL/attn_head.sv $RTL/kv_cache.sv $RTL/bram_sdp.sv $RTL/buf_reader.sv"
 lint L7_NL28 decoder_layer "" $L7 "$RTL/decoder_layer.sv"
 lint L7_NL2 decoder_layer "-GNL=2 -GPMAX=64 -GAW=17 -GKVBASE=98304" $L7 "$RTL/decoder_layer.sv"
 lint O5_ropef rope_fetch "" "$RTL/rope_fetch.sv"
 lint O5_pstream lm_pstream "" "$RTL/lm_pstream.sv"
-lint O5_rfetch lm_rfetch "" "$RTL/sync_fifo.sv" "$RTL/lm_rfetch.sv"
-CORE="$L7 $RTL/decoder_layer.sv $RTL/weight_streamer.sv $RTL/embed_fetch.sv $RTL/token_loop.sv $RTL/token_ctrl.sv $RTL/row_dot.sv $RTL/stream_topk.sv $RTL/v4_lmhead.sv $RTL/rope_fetch.sv $RTL/lm_pstream.sv $RTL/lm_rfetch.sv $RTL/accel_core.sv"
-lint O5_core_fullvocab accel_core "-GNV=151936" $CORE
+lint O5_pstream_full lm_pstream "-GNV=37984" "$RTL/lm_pstream.sv"
+lint O5_rfetch lm_rfetch "-GLGS=2" "$RTL/sync_fifo.sv" "$RTL/lm_rfetch.sv"
+lint O5_share rd_share "" "$RTL/sync_fifo.sv" "$RTL/rd_share.sv"
+CORE="$L7 $RTL/decoder_layer.sv $RTL/uram_sdp.sv $RTL/weight_streamer.sv $RTL/embed_fetch.sv $RTL/token_loop.sv $RTL/token_ctrl.sv $RTL/row_dot.sv $RTL/stream_topk.sv $RTL/exact_max.sv $RTL/v4_lmhead.sv $RTL/lm_head.sv $RTL/rope_fetch.sv $RTL/rd_share.sv $RTL/lm_pstream.sv $RTL/lm_rfetch.sv $RTL/accel_core.sv"
+lint O5_core_fullvocab accel_core "-GNV=151936 -GAW=26" $CORE
+lint O5_core_nooc accel_core "-GNV=151936 -GAW=26 -GOCN=0" $CORE
 lint O5_sim accel_sim "" $CORE "$RTL/ddr_model.sv" "$RTL/accel_sim.sv"
 lint B1_bridge3 axi_bridge "" "$RTL/sync_fifo.sv" "$RTL/axi_bridge.sv"
 lint B1_bridge4 axi_bridge "-GNR=4" "$RTL/sync_fifo.sv" "$RTL/axi_bridge.sv"
@@ -92,7 +100,8 @@ test U3e out_conv
 for f in F16 F8X; do for s in K DOWN; do test "U4_${f}_$s" lowrank_linear FMT=$f SHAPE=$s; done; done
 test O1_K64 stream_topk K=64
 test O1_K1 stream_topk K=1
-test O2_v4 v4_lmhead
+test O2_NCH4 v4_lmhead
+test O2_NCH1 v4_lmhead NCH=1 NV=1024
 test L4_k8v8 attn_head KW=8 VW=8
 test L4_k4v4 attn_head KW=4 VW=4
 test O34_NL4 token_ctrl NL=4
@@ -106,8 +115,17 @@ test L5_silu ew_bf16 OP=1
 test L6 slice_reduce
 test L4_kv kv_cache
 test M12 ddr_model
+test M12_oc7 ddr_model OCN=7
+test O5_share rd_share
+test O5_lmfetch lm_fetch
+test O5_lmfetch_256 lm_fetch NVC=256
+test L7_bufrd buf_reader
+test L7_bufrd_rl1 buf_reader RL=1
 test L7 decoder_layer TESTCASE=layers_from_empty_cache,cache_block_boundary
 test M3_bw755 decoder_layer BW=755 TESTCASE=perf
+test M3_bw755_oc7 decoder_layer BW=755 OCN=7 TESTCASE=perf
 test O5 accel
+test B1_bridge3 axi_bridge
+test B1_bridge4 axi_bridge NR=4
 test B1 kernel
 exit $fail

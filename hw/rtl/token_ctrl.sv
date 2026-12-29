@@ -34,7 +34,7 @@ module token_ctrl #(
     output logic                  x_last,
     output logic                  l_valid,
     input  logic                  l_ready,
-    output logic [$clog2(NL)-1:0] l_idx,
+    output logic [((NL > 1) ? $clog2(NL) : 1)-1:0] l_idx,
     output logic [PW-1:0]         l_pos,
     input  logic                  l_done,
     output logic                  h_valid,

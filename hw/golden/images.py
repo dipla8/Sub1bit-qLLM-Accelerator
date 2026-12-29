@@ -2,6 +2,7 @@
 layer data. They use the layout the RTL reads, so they are the reference for that layout:
   weight_blob  channel c's weight records: slot 0 .. n-1, linears q k v o gate up down, packer.pack_linear over the
                slice's rank range (packer.slice_ranges(R)[c]); rtl/weight_streamer.sv loops over it
+  split_blob   the same words in the DDR order of a weight_streamer with on-chip weights (OCN > 0)
   kv_image     channel c's int8 KV cache (rtl/kv_cache.sv layout: per (slot, local head) region, blocks of 16 tokens
                = [scale word][K0 K1 V0 V1] x 16)
   param_words  decoder_layer's parameter memories (pw_* port): s_pre, s_post, norm weights, q/k norms, final norm
@@ -35,6 +36,14 @@ def weight_blob(Ws, c):
             Wl = W[n]
             words += [P.word_to_int(w) for w in P.pack_linear(Wl["V"], Wl["U"], P.slice_ranges(Wl["R"])[c])]
     return words
+
+
+def split_blob(words, ocn):
+    """Every ocn-th word (p % ocn == ocn - 1) goes on chip: [the streamed words in order] + [the on-chip words in
+    order]. ocn = 0: unchanged."""
+    if not ocn:
+        return list(words)
+    return [w for p, w in enumerate(words) if p % ocn != ocn - 1] + list(words[ocn - 1::ocn])
 
 
 def kv_region(slot, j, pmax, base):

@@ -13,7 +13,8 @@ from tbutil import cycle, start  # noqa: E402
 import images  # noqa: E402
 
 LAT, RATE, NWORDS = 40, 0.755, 1000
-LOW = ("rq0_valid", "rq1_valid", "rd0_ready", "rd1_ready", "wr_valid", "m_ready", "ld", "ws_en")
+OCN = int(os.environ.get("OCN", "0"))
+LOW = ("rq0_valid", "rq1_valid", "rd0_ready", "rd1_ready", "wr_valid", "m_ready", "ld", "ws_en", "ws_load")
 
 
 def rand_words(rng, n):
@@ -135,33 +136,59 @@ async def ports_and_writes(dut):
     assert int(dut.st_wr.value) == 200
 
 
-@cocotb.test()
-async def weight_stream(dut):
-    """The streamer loops over its NWORDS-word blob forever, at the DDR rate when the consumer keeps up, and loses
-    nothing behind a slow consumer."""
-    await start(dut, LOW)
-    rng = random.Random(3)
-    blob = rand_words(rng, NWORDS)
-    await load(dut, dict(enumerate(blob)))
-    dut.ws_en.value = 1
-    out, tt = [], []
-    n = int(2.5 * NWORDS)
+async def stream(dut, blob, n, p_ready, rng, skip=0, times=None):
+    """Take n records and check them against the endless loop over the blob, from record `skip` on."""
+    out, t0 = [], cycle()
     while len(out) < n:
-        dut.m_ready.value = 1
-        await ReadOnly()
-        if int(dut.m_valid.value):
-            out.append(dut.m_data.value.integer)
-            tt.append(cycle())
-        await RisingEdge(dut.clk)
-    assert out == [blob[i % NWORDS] for i in range(n)], "stream data"
-    rate = (n - 1 - 300) / (tt[-1] - tt[300])
-    assert abs(rate - RATE) < 0.005, f"stream rate {rate:.4f} != {RATE}"
-    out = []
-    while len(out) < NWORDS:
-        go = rng.random() < 0.4
+        assert cycle() - t0 < 2000 + 10 * n, f"timeout after {len(out)} of {n} records"
+        go = rng.random() < p_ready
         dut.m_ready.value = int(go)
         await ReadOnly()
         if go and int(dut.m_valid.value):
             out.append(dut.m_data.value.integer)
+            if times is not None:
+                times.append(cycle())
         await RisingEdge(dut.clk)
-    assert out == [blob[(n + i) % NWORDS] for i in range(NWORDS)], "stream data behind a slow consumer"
+    dut.m_ready.value = 0
+    bad = [i for i in range(n) if out[i] != blob[(skip + i) % NWORDS]]
+    assert not bad, f"stream data: {len(bad)} of {n} records differ, first {bad[0]}"
+
+
+@cocotb.test()
+async def weight_stream(dut):
+    """The streamer loops over its NWORDS records forever, at the DDR rate (x OCN / (OCN - 1) with every OCN-th word
+    on chip) when the consumer keeps up, and loses nothing behind a slow consumer."""
+    await start(dut, LOW)
+    rng = random.Random(3)
+    blob = rand_words(rng, NWORDS)
+    await load(dut, dict(enumerate(images.split_blob(blob, OCN))))
+    dut.ws_load.value = 1
+    await RisingEdge(dut.clk)
+    dut.ws_en.value = 1
+    tt, n = [], 4 * NWORDS + 500
+    await stream(dut, blob, n, 1.0, rng, times=tt)
+    rate, exp = (n - 1 - 300) / (tt[-1] - tt[300]), min(1.0, RATE * NWORDS / (NWORDS - (NWORDS // OCN if OCN else 0)))
+    assert abs(rate - exp) < 0.005, f"stream rate {rate:.4f} != {exp:.4f}"
+    dut._log.info(f"OCN {OCN}: {rate:.4f} words per cycle from a {RATE} words per cycle DDR")
+    await stream(dut, blob, NWORDS, 0.4, rng, skip=n)
+
+
+@cocotb.test()
+async def restart(dut):
+    """A stop in mid-stream (ws_en low, as between two kernel runs), then a new run: it starts at record 0. The second
+    run doesn't load, so the on-chip words must have survived: their DDR copy is overwritten before it."""
+    await start(dut, LOW)
+    rng = random.Random(4)
+    blob = rand_words(rng, NWORDS)
+    img = images.split_blob(blob, OCN)
+    for run, (n, p) in enumerate(((1500, 0.7), (777, 1.0), (2 * NWORDS + 3, 0.9))):
+        if run == 1 and OCN:
+            img[NWORDS - NWORDS // OCN:] = rand_words(rng, NWORDS // OCN)
+        await load(dut, dict(enumerate(img)))
+        dut.ws_load.value = int(run == 0)
+        await RisingEdge(dut.clk)
+        dut.ws_en.value = 1
+        await stream(dut, blob, n, p, rng)
+        dut.ws_en.value = 0                                 # accel_axi: streamer in reset, then K_FLUSH waits until
+        for _ in range(500):                                # the bursts in flight (at most FD = 256 words) are back
+            await RisingEdge(dut.clk)

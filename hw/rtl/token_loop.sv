@@ -35,7 +35,7 @@ module token_loop #(
     output logic [IDW-1:0]           f_id,
     output logic                     l_valid,
     input  logic                     l_ready,
-    output logic [$clog2(NL)-1:0]    l_idx,
+    output logic [((NL > 1) ? $clog2(NL) : 1)-1:0] l_idx,
     output logic [PW-1:0]            l_pos,
     input  logic                     l_done,
     output logic                     h_valid,
@@ -49,7 +49,7 @@ module token_loop #(
     output logic [IDW-1:0]           o_id,
     output logic                     o_last
 );
-    localparam int LIW = $clog2(NL);
+    localparam int LIW = (NL > 1) ? $clog2(NL) : 1;
     typedef enum logic [2:0] {IDLE, LGO, LWAIT, HGO, HWAIT, FIN} st_t;
 
     st_t            st;

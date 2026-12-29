@@ -12,12 +12,14 @@ module accel_sim #(
     parameter int AUXBASE   = 65536,
     parameter int BWN       = 1000,
     parameter int BWD       = 1000,
-    parameter int LAT       = 40
+    parameter int LAT       = 40,
+    parameter int OCN       = 7
 ) (
     input  logic              clk,
     input  logic              rst_n,
     input  logic              ld,
     input  logic              ws_run,
+    input  logic              ws_load,
     input  logic              start,
     input  logic [15:0]       plen,
     input  logic [15:0]       max_new,
@@ -48,10 +50,10 @@ module accel_sim #(
     logic [4*64-1:0]    wr_s;
 
     accel_core #(.NL(NL), .LW(5), .NV(NV), .K(K), .IDW(18), .PW(16), .NGW(16), .PMAX(PMAX), .AW(AW), .WPL(WPL),
-                 .KVBASE(KVBASE), .EMB_BASE(AUXBASE), .ROPE_BASE(AUXBASE), .P_BASE(AUXBASE), .R_BASE(AUXBASE)) u_core (
+                 .KVBASE(KVBASE), .AUXBASE(AUXBASE), .OCN(OCN)) u_core (
         .clk, .rst_n, .start, .plen, .max_new, .eos, .busy, .p_valid, .p_ready, .p_id, .o_valid, .o_ready, .o_id,
-        .o_last, .pw_valid, .pw_addr, .pw_data, .wr_quiet(1'b1), .ws_run, .rq_valid(rq_v), .rq_ready(rq_r), .rq_addr(rq_a), .rq_len(rq_l),
-        .rd_valid(rd_v), .rd_ready(rd_r), .rd_data(rd_d), .wr_valid(wr_v), .wr_ready(wr_r), .wr_addr(wr_a),
+        .o_last, .pw_valid, .pw_addr, .pw_data, .wr_quiet(1'b1), .ws_run, .ws_load,
+        .rq_valid(rq_v), .rq_ready(rq_r), .rq_addr(rq_a), .rq_len(rq_l), .rd_valid(rd_v), .rd_ready(rd_r), .rd_data(rd_d), .wr_valid(wr_v), .wr_ready(wr_r), .wr_addr(wr_a),
         .wr_data(wr_d), .wr_strb(wr_s)
     );
 

@@ -19,7 +19,7 @@ G, HD, PL = 2, 128, 32
 WLK, WLV = 512 // KW, 512 // VW
 QK, QV = 2 ** (KW - 1) - 1, 2 ** (VW - 1) - 1
 NOB = G * HD // PL
-LAT = {(8, 8): 39, (4, 4): 40}[(KW, VW)]   # int4 K: 128 lanes per word, one more tree level
+LAT = {(8, 8): 54, (4, 4): 55}[(KW, VW)]   # int4 K: 128 lanes per word, one more tree level
 LOW = ("x_valid", "s_valid", "m_ready")
 
 

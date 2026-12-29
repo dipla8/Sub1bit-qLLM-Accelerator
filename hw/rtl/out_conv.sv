@@ -8,7 +8,7 @@
 // beat; beat k of a word takes s_post beat k on so_* (OL bf16 values, one 512-bit word for OL = 32).
 // The narrow datapath is deliberate: stage e runs once per output, so OL = 32 keeps it at 32 multipliers.
 //
-// Latency: the first output beat of a word is on m_* 6 cycles after the word is accepted (when so_* is valid).
+// Latency: the first output beat of a word is on m_* 7 cycles after the word is accepted (when so_* is valid).
 // II = LANES/OL beats per word, plus 1 idle cycle between words (s_ready only rises once the word is drained).
 module out_conv #(
     parameter int LANES = 512,
@@ -54,14 +54,14 @@ module out_conv #(
     assign so_ready = issue;
 
     // stage 1: lane select, |y|, s_post decode
-    logic                 v1, v2, v3, v4;
+    logic                 v1, v2, v3, v4, v5;
     logic [OL-1:0]        sg1, sg2, sg3;
     logic [YW-1:0]        ay1 [OL];
     logic [7:0]           ms1 [OL];
     logic signed [EW-1:0] e1 [OL], e2 [OL], e3 [OL];
     logic [MW-1:0]        mag2 [OL], mag3 [OL];
     logic [NLW-1:0]       n3 [OL];
-    logic [OL*16-1:0]     out4;
+    logic [OL*16-1:0]     out5;
 
     for (genvar i = 0; i < OL; i++) begin : ln
         logic signed [YW-1:0] y;
@@ -69,28 +69,17 @@ module out_conv #(
         assign y  = yreg[(32'(c) * OL + i) * YW +: YW];
         assign so = so_data[i*16 +: 16];
 
-        // stage 4: round to 8 significant bits and pack
-        logic signed [EW-1:0] sh, ef;
-        logic [MW-1:0]        fl, rem, half, m0;
+        // stage 4: normalize (leading one to the top bit) and split into 8 significant bits + round-up decision;
+        // stage 5: round to nearest even and pack
+        logic [MW-1:0]        nrm;
+        logic                 sg4, z4, up4;
+        logic [7:0]           fl4;
+        logic signed [EW-1:0] e4, ef;
         logic [8:0]           m;
-        logic                 carry;
-        always_comb begin
-            sh = EW'(n3[i]) - EW'(8);
-            fl = '0; rem = '0; half = '0; m0 = '0;
-            if (sh <= 0) begin
-                m0 = mag3[i] << (-sh);
-            end else begin
-                fl   = mag3[i] >> sh;
-                rem  = mag3[i] & ((MW'(1) << sh) - MW'(1));
-                half = MW'(1) << (sh - EW'(1));
-                m0   = fl + MW'((rem > half) || (rem == half && fl[0]));
-            end
-            m     = m0[8:0];
-            carry = m[8];
-            if (carry) m = m >> 1;
-            ef    = sh + EW'(carry) + e3[i] + EW'(134);
-        end
-        wire unused_hi = &{1'b0, ef[EW-1:8], m0[MW-1:9]};
+        assign nrm = mag3[i] << (NLW'(MW) - n3[i]);
+        assign m   = 9'(fl4) + 9'(up4);
+        assign ef  = e4 + EW'(m[8]);
+        wire unused_hi = &{1'b0, ef[EW-1:8]};
 
         always_ff @(posedge clk) begin
             sg1[i]  <= y[YW-1] ^ so[15];
@@ -104,14 +93,19 @@ module out_conv #(
             mag3[i] <= mag2[i];
             n3[i]   <= bitlen(mag2[i]);
             e3[i]   <= e2[i];
-            out4[i*16 +: 16] <= (mag3[i] == '0) ? 16'd0 : {sg3[i], ef[7:0], m[6:0]};
+            sg4     <= sg3[i];
+            z4      <= n3[i] == '0;
+            fl4     <= nrm[MW-1 -: 8];
+            up4     <= nrm[MW-9] && (nrm[MW-8] || nrm[MW-10:0] != '0);
+            e4      <= e3[i] + EW'(n3[i]) + EW'(134 - 8);
+            out5[i*16 +: 16] <= z4 ? 16'd0 : {sg4, ef[7:0], m[8] ? m[7:1] : m[6:0]};
         end
     end
 
-    assign fifo_wr = v4;
+    assign fifo_wr = v5;
     sync_fifo #(.W(OL * 16), .DEPTH(FD)) u_fifo (
         .clk, .rst_n,
-        .s_valid(fifo_wr), .s_ready(fifo_rdy), .s_data(out4),
+        .s_valid(fifo_wr), .s_ready(fifo_rdy), .s_data(out5),
         .m_valid, .m_ready, .m_data(m_out), .count(fifo_cnt)
     );
 
@@ -119,7 +113,7 @@ module out_conv #(
         if (!rst_n) begin
             yvalid   <= 1'b0;
             c        <= '0;
-            {v1, v2, v3, v4} <= '0;
+            {v1, v2, v3, v4, v5} <= '0;
             inflight <= '0;
         end else begin
             if (s_valid && s_ready) begin
@@ -131,7 +125,7 @@ module out_conv #(
                 c <= (c == CBW'(NBW - 1)) ? '0 : c + CBW'(1);
                 if (c == CBW'(NBW - 1)) yvalid <= 1'b0;
             end
-            {v1, v2, v3, v4} <= {issue, v1, v2, v3};
+            {v1, v2, v3, v4, v5} <= {issue, v1, v2, v3, v4};
             inflight <= inflight + CW'(issue) - CW'(fifo_wr);
         end
     end

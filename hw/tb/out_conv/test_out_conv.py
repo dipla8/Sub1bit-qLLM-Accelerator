@@ -14,7 +14,7 @@ import vectors as Vx  # noqa: E402
 
 LANES, YW, OL = 512, 40, 32
 NBW = LANES // OL
-LAT = 6                      # word accepted -> its first output beat (out_conv.sv header)
+LAT = 7                      # word accepted -> its first output beat (out_conv.sv header)
 YMASK = (1 << YW) - 1
 LOW = ("s_valid", "so_valid", "m_ready")
 

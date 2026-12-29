@@ -1,8 +1,9 @@
 """B1 board layer end to end: the host's view. Buffers are written into 4 AXI memory banks (windows at byte address
 (b + 1) << 32), the run is started through the AXI4-Lite ap_ctrl_hs registers, completion comes as the interrupt,
 and the generated ids are read back from the io buffer. Golden: accel_golden.generate (reduced model, bit-exact).
-  run 1: parameters loaded from the io buffer (flags = 1), a 3-token prompt, max_new 2
-  run 2: parameters kept (flags = 0), a new 2-token prompt, eos = the third id the golden model generates (not
+  run 1: parameters loaded from the io buffer and the on-chip weights from the blobs (flags = 1), a 3-token prompt,
+         max_new 2
+  run 2: both kept (flags = 0; the on-chip part of the blobs in DDR is overwritten to prove it isn't read), a new 2-token prompt, eos = the third id the golden model generates (not
          among the first two), so the run must stop at it (count 3 of max_new 4); run 1's KV cache is overwritten"""
 import os
 import sys
@@ -18,12 +19,13 @@ import accel_golden as AG  # noqa: E402
 import images  # noqa: E402
 import layer_golden as LG  # noqa: E402
 
-NL, NV, K, PMAX, KVBASE, AUXBASE = 2, 1024, 64, 64, 49152, 65536
+NL, NV, K, PMAX, KVBASE, AUXBASE, OCN = 2, 1152, 64, 64, 49152, 65536, 7
 IOW = 196608                                         # io buffer: word offset inside bank 0's window
 R = [NL * 576, NL * 640, NL * 128 + 64, NL * 8]
 NPW = sum(R)
 PO, OO = NPW, NPW + PMAX // 16
 LOW = ("ld", "s_axi_awvalid", "s_axi_wvalid", "s_axi_bready", "s_axi_arvalid", "s_axi_rready")
+WPL = 23936                                          # weight words per layer and bank
 _M = {}
 
 
@@ -35,7 +37,7 @@ def model():
         emb, sp = AG.reduced_lmhead(BIG, S)
         imgs = []
         for c in range(4):
-            img = dict(enumerate(images.weight_blob(Ws, c)))
+            img = dict(enumerate(images.split_blob(images.weight_blob(Ws, c), OCN)))
             AG.aux_image(c, AUXBASE, emb, sp, g["inv_freq"], PMAX, img)
             imgs.append(img)
         off = [0, R[0], R[0] + R[1], R[0] + R[1] + R[2]]
@@ -51,8 +53,11 @@ def golden(prompt, max_new, eos):
                        PMAX, LG.G.FORMATS["F16"])
 
 
-async def load(dut, prompt):
+async def load(dut, prompt, wipe_oc=False):
     imgs = [dict(i) for i in model()["imgs"]]
+    if wipe_oc:
+        for img in imgs:
+            img.update((a, (1 << 512) - 1) for a in range(NL * WPL - NL * WPL // OCN, NL * WPL))
     for w in range((len(prompt) + 15) // 16):
         imgs[0][IOW + PO + w] = sum(int(t) << (32 * j) for j, t in enumerate(prompt[16 * w:16 * w + 16]))
     d = Path(os.environ["IMGDIR"])
@@ -150,7 +155,7 @@ async def two_runs(dut):
     got, cyc = await run(dut, p1, 2, (1 << 18) - 1, 1)
     dut._log.info(f"run 1: {got} in {cyc} cycles")
     assert got == e1, f"run 1 generated {got}, golden {e1}"
-    await load(dut, p2)
+    await load(dut, p2, wipe_oc=True)
     got, cyc = await run(dut, p2, 4, e2full[2], 0)
     dut._log.info(f"run 2: {got} in {cyc} cycles")
     assert got == e2, f"run 2 generated {got}, golden {e2}"

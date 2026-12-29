@@ -7,6 +7,8 @@
 // write port shared with the KV writes through a locked arbiter). io buffer, in 512-bit words from the io address:
 //   [0, NPW)                    the parameter memories, regions 0-3 back to back (pw_addr order; read only when
 //                               flags[0]): s_pre NL*576, s_post NL*640, norms NL*128 + 64, q/k norms NL*8
+//                               flags[0] also reloads the on-chip weight words from the blobs (weight_streamer), so
+//                               it must be set in the first run and whenever the weights change
 //   [NPW, NPW + PMAX/16)        prompt ids, 32 bits each, 16 per word (id i at word NPW + i/16, bits 32*(i%16))
 //   NPW + PMAX/16               written at the end: the number of generated ids
 //   [NPW + PMAX/16 + 1, ...)    the generated ids, 16 per word (written as they come, byte-strobed)
@@ -23,7 +25,8 @@ module accel_axi #(
     parameter int AW        = 26,
     parameter int WPL       = 23936,
     parameter int KVBASE    = 0,
-    parameter int AUXBASE   = 0
+    parameter int AUXBASE   = 0,
+    parameter int OCN       = 7
 ) (
     input  logic              clk,
     input  logic              rst_n,
@@ -114,10 +117,10 @@ module accel_axi #(
     assign wr_quiet = &quiet;
 
     accel_core #(.NL(NL), .LW(5), .NV(NV), .K(K), .IDW(18), .PW(16), .NGW(16), .PMAX(PMAX), .AW(AW), .WPL(WPL),
-                 .KVBASE(KVBASE), .EMB_BASE(AUXBASE), .ROPE_BASE(AUXBASE), .P_BASE(AUXBASE), .R_BASE(AUXBASE)) u_core (
+                 .KVBASE(KVBASE), .AUXBASE(AUXBASE), .OCN(OCN)) u_core (
         .clk, .rst_n, .start(c_start), .plen(plen[15:0]), .max_new(max_new[15:0]), .eos(eos[17:0]), .busy(c_busy),
         .p_valid, .p_ready, .p_id, .o_valid, .o_ready, .o_id, .o_last, .pw_valid, .pw_addr, .pw_data, .wr_quiet,
-        .ws_run,
+        .ws_run, .ws_load(flags[0]),
         .rq_valid(rq_v), .rq_ready(rq_r), .rq_addr(rq_a), .rq_len(rq_l), .rd_valid(rd_v), .rd_ready(rd_r),
         .rd_data(rd_d), .wr_valid(wr_v), .wr_ready(wr_r), .wr_addr(wr_a), .wr_data(wr_d), .wr_strb(wr_s)
     );

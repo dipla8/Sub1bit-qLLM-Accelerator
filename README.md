@@ -16,9 +16,9 @@ The target board is an AMD Alveo U250 (4 × DDR4), with Qwen3-1.7B / 4B as the m
 
 The whole decode loop exists in RTL and runs end to end in simulation. It is **bit-exact** against the
 Python golden models on real checkpoint data, including behind AXI4-Lite/AXI4 with randomly stalling memory
-models, and all 40 planted mutants are caught. Not done yet: synthesis/timing (no Vivado run), splitting the
-lm_head over the 4 channels, and a model-level perplexity check. See `hw/STATUS.md` (one-page board) and
-`hw/PROGRESS.md` (plan, decisions and dated log).
+models, and the planted mutants are caught. Every block meets 300 MHz in per-block synthesis
+(`hw/PIPELINING.md`). Not done yet: placement and routing, and a model-level perplexity check. See
+`hw/STATUS.md` (one-page board) and `hw/PROGRESS.md` (plan, decisions and dated log).
 
 ## Layout
 
@@ -37,7 +37,8 @@ lm_head over the 4 channels, and a model-level perplexity check. See `hw/STATUS.
 Activations are bf16 between ops. Inside a linear they are int16 lanes (**F16**) or int8 lanes with one
 power-of-two exponent per 32 inputs (**F8X**). Accumulators are exact wide integers: z 30-bit, y 40/42-bit.
 The KV cache is int8 after a fast Walsh–Hadamard rotation. The lm_head is an int4 scan followed by an
-int8 rescore of the top 64 rows. Details: `hw/golden/FORMATS.md`.
+int8 rescore of the top 64 rows, on each of the 4 channels over a quarter of the vocabulary. Details:
+`hw/golden/FORMATS.md`.
 
 ## Running the tests
 
@@ -49,6 +50,7 @@ bash hw/tb/mutants.sh      # mutation check
 ```
 
 The scripts contain absolute paths from the original machine (`/mnt/c/Users/...`); adjust `HW=` at the top.
-The real-vector tests need data exported from a NanoQuant checkpoint, which is not in this repo:
+The real-vector tests need data exported from a NanoQuant checkpoint. The checkpoint is a download on the
+[weights release](https://github.com/dipla8/Sub1bit-qLLM-Accelerator/releases/tag/weights-qwen3-1.7b-nq-1bit); the exported data is not in this repo:
 the `*.npz` test vectors in `hw/golden/data/` and the large layer/lm_head data in `$HW_BIG_DATA`.
 Regenerate them with the `hw/golden/export_*.py` scripts.

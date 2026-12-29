@@ -1,6 +1,6 @@
 # HDL status board: what exists, how far it is verified, and how much I trust it
 
-Last updated: **2026-12-14**. `PROGRESS.md` is the plan and the dated log; this file is the one-page answer to
+Last updated: **2026-12-27** (4-channel lm_head, on-chip weights; other rows as of 2026-12-14). `PROGRESS.md` is the plan and the dated log; this file is the one-page answer to
 "what is built, what is proven, and what could still bite". Update it whenever a test, mutant or synthesis result
 changes something (see "How to update" at the end).
 
@@ -11,14 +11,15 @@ changes something (see "How to update" at the end).
   vocabulary). This works both on the simple DDR model and behind the real board interfaces (AXI4-Lite control +
   4 AXI4 masters) on memory models that stall, interleave and delay writes at random.
 - **What "verified" means here:** the RTL matches the Python golden models **bit for bit**, on real checkpoint
-  data, under back-pressure. The tests have teeth: all 40 planted bugs (mutants) are caught.
+  data, under back-pressure. The tests have teeth: the planted bugs (mutants) are caught, see section 4.
   It does **not** yet mean that the design is accurate enough as a model (no perplexity through the bit-exact
   chain), that it meets timing, or that it fits.
 - **Biggest unknowns, in the order I'd worry about them:**
-  1. **Timing and area (no Vivado yet).** 4 slices spread over 4 SLRs, 512-lane adder trees, and the slice
-     exchange crossing dies at 300 MHz. Every performance number assumes 300 MHz.
-  2. **The full-vocabulary lm_head isn't split over the 4 channels.** On one channel the int4 rows cost ≈11 ms per
-     token, against ≈3.1 ms for all 28 layers. This is the main architectural item still open.
+  1. **Placement and routing (not run yet).** Each block meets 300 MHz on its own (`PIPELINING.md`), but 4 slices spread over 4 SLRs, 512-lane adder trees, and the slice
+     exchange crossing dies at 300 MHz are untested. Every performance number assumes 300 MHz.
+  2. **The weight supply.** The lm_head now runs on all 4 channels (2.7 ms per token instead of 10.8), so the layers
+     are half of the time again. Every 7th weight word comes from UltraRAM, which takes 60% of the U250's URAM: placing
+     192 of them per slice next to the slice is a new placement risk.
   3. **Accuracy at model level.** A G6 layer has 1.3% median error vs float64 math, about 2× the GPU's bf16 layer
      (0.6–0.8%). At token 0, where attention sees only one token, it is 0.5–0.7%, the same as the GPU, so the
      extra error comes in with attention over several tokens (int8 K/V is the likely source; not isolated yet).
@@ -33,7 +34,7 @@ Confidence = my judgement that the unit will work as intended on the board once 
 
 ---
 
-## 1. RTL modules (`hw/rtl/`, 36 files + board top, ≈5.9k lines)
+## 1. RTL modules (`hw/rtl/`, 40 files + board top, ≈6.3k lines)
 
 ### Datapath of one linear (FINAL PLAN step 2, stages a–e)
 
@@ -68,7 +69,8 @@ Confidence = my judgement that the unit will work as intended on the board once 
 | Module | Role | Made + lint | Unit test | In integrated sims | Mutants | Synth | Conf. | Notes / risks |
 |---|---|---|---|---|---|---|---|---|
 | `ddr_model` (M1) | simulated DDR channel | ✅ | ✅ latency, rate, fairness, strobes | ✅ | 3 ✅ | ➖ sim only | H | no refresh gaps; real DDR4 will be lumpier |
-| `weight_streamer` (M2) | endless weight stream per channel | ✅ | ✅ rate, wrap, slow consumer | ✅ | 1 ✅ | ⬜ | H | reset bug fixed 2026-12-03 (now gated by `ws_run`) |
+| `weight_streamer` (M2) | endless weight stream per channel; every OCN-th word from UltraRAM (OCN = 7 on the board, 0 = off) | ✅ | ✅ rate, wrap, slow consumer, restart without reload; full 28-layer blob, 2 passes | ✅ | 4 ✅ | ✅ 192 URAM, +1.30 ns | H | reset bug fixed 2026-12-03 (now gated by `ws_run`); the on-chip words are loaded in the first run (flags[0]) |
+| `uram_sdp` | deep UltraRAM with a pipelined read port | ✅ | ✅ (via M2) | ✅ | ➖ | ✅ (in M2) | H | |
 
 ### Output path and token loop (FINAL PLAN step 4)
 
@@ -76,13 +78,16 @@ Confidence = my judgement that the unit will work as intended on the board once 
 |---|---|---|---|---|---|---|---|---|
 | `row_dot` | int4 / int8 row GEMV | ✅ | ✅ (via O2) | ✅ | ➖ | ⬜ | H | |
 | `stream_topk` (O1) | top-64 list | ✅ | ✅ K = 64 and 1 | ✅ | 1 ✅ | ⬜ | H | |
-| `v4_lmhead` (O2) | int4 pass → top-K → int8 rescore → id | ✅ (NV 1,024 and 151,936) | ✅ synthetic ties + real rows | ✅ NV = 1,024 | 2 ✅ | ⬜ | H (logic) / L (full-vocab speed) | full vocabulary on one channel ≈ 11 ms/token: the 4-channel split + top-K merge is **not built** |
+| `v4_lmhead` (O2) | one channel's rows: int4 pass → top-64 → int8 rescore → the channel's winner | ✅ | ✅ synthetic ties + real rows | ✅ | 1 ✅ | ✅ +0.70 ns (shell) | H | |
+| `lm_head` (O2) | 4 × `v4_lmhead` (vocabulary row r on channel r % 4), one input quantizer, best of the 4 winners | ✅ (NV 1,152 and 151,936) | ✅ 1 and 4 channels, uneven split, ties across channels; full vocabulary: 3 tokens, ids exact | ✅ | 1 ✅ | ✅ +0.70 ns (shell) | H | 808,768 cycles per token at full size (simulated) |
+| `exact_max` (O2) | exact compare of pm · 2^e, ties → lower index | ✅ | ✅ (via O2) | ✅ | 2 ✅ | ✅ (in O2) | H | moved out of `v4_lmhead`, reused for the final choice |
+| `rd_share` (O5) | 3 readers on one DDR read port | ✅ | ✅ random stalls, no idle cycle at full rate | ✅ | 2 ✅ | ✅ (in `accel_u250`) | H | readers must never wait for words queued behind another reader's (accel_core header) |
 | `embed_fetch` (O3) | embedding-row fetch | ✅ | ✅ mock DDR | ✅ | 2 ✅ | ⬜ | H | |
 | `token_loop` (O4) | the token sequencer | ✅ | ✅ mock engines, NL 4 / 28 | ✅ | 2 ✅ | ⬜ | H | |
 | `token_ctrl` | O3 + O4 | ✅ | ✅ | ✅ | ➖ | ⬜ | H | |
 | `rope_fetch` (O5) | cos/sin row per position from DDR | ✅ | ⬜ | ✅ | 1 ✅ | ⬜ | M-H | only tested end to end |
-| `lm_pstream` (O5) | int4 lm_head stream with scale words | ✅ | ⬜ | ✅ | ⬜ | ⬜ | M-H | only tested end to end |
-| `lm_rfetch` (O5) | int8 candidate rows | ✅ | ⬜ | ✅ | 1 ✅ | ⬜ | M-H | only tested end to end |
+| `lm_pstream` (O5) | one channel's int4 rows with scale words; short last group | ✅ (37,984 rows) | ✅ `lm_fetch` | ✅ incl. a short last group; full size | 1 ✅ | ✅ (in `accel_u250`) | H | |
+| `lm_rfetch` (O5) | one channel's int8 candidate rows | ✅ | ✅ `lm_fetch` | ✅ | 1 ✅ | ✅ (in `accel_u250`) | H | |
 | `accel_core` (O5) | the whole accelerator (synthesizable) | ✅ (incl. NV = 151,936) | ➖ | ✅ O5 + B1 | via the above | ⬜ | M-H | `wr_quiet` / `ws_run` hooks added 2026-12-03 |
 | `accel_sim` | accel_core + 4 ddr_models | ✅ | ➖ | ✅ O5 | ➖ | ➖ sim only | H | |
 
@@ -109,11 +114,14 @@ Confidence = my judgement that the unit will work as intended on the board once 
 | `decoder_layer` (L7) `layers_from_empty_cache` | one real layer pair, the engine building its own KV cache; h after every layer + final norm | ✅ bit-exact | 27.0k cycles per layer at 1 word/cycle |
 | `decoder_layer` `cache_block_boundary` | reads that cross the first 16-token KV block and its scale word | ✅ bit-exact | positions 16, 17 |
 | `decoder_layer` `perf` (M3, `BW=755`) | layer time at the U250's DDR rate | ✅ (and bit-exact) | **33.4k cycles vs 31.7k floor; DDR busy 94.7–95.4%**; trace at position 63 (2026-12-14): 34.2k vs 32.4k (weights + KV), 94.6% busy, idle only in 4 FIFO-full dips |
-| `accel` (O5) | the whole chip: prompt → ids, reduced model | ✅ ids + every lm_head input bit-exact | 72.9k cycles per generated token (2 layers + 1,024 rows) |
-| `kernel` (B1) | the host's view through AXI4-Lite + 4 AXI4 masters | ✅ run 1 [74, 359]; run 2 [845, 845, 551] (eos stop) | 257k and 274k cycles; R beats per bank 384k–466k; deepest AXI read queue 9 |
+| the same with on-chip weights (`BW=755 OCN=7`, 2026-12-27, stand-in weights) | the layer time in the board configuration | ✅ bit-exact | **29.2k cycles vs a 27.2k floor (streamed words only); DDR busy 93%**, ≈2,000 idle cycles per layer while the weight FIFO is full |
+| `accel` (O5) | the whole chip: prompt → ids, reduced model | ✅ ids + every lm_head input bit-exact | 72.9k cycles per generated token (2 layers + 1,024 rows, 1 word/cycle). 2026-12-27, 4-channel lm_head + on-chip weights, stand-in layers, 0.755 words/cycle: 67.8k (2 layers + 1,152 rows) |
+| `accel_core` at full vocabulary (run by hand, 2026-12-27) | the 4-channel lm_head on 151,936 real rows with the real DDR addresses; layers replaced by a stub | ✅ 3 of 3 ids | **808,768 cycles per lm_head pass** (was 3.23M) |
+| `kernel` (B1) | the host's view through AXI4-Lite + 4 AXI4 masters | ✅ run 1 [74, 359]; run 2 [845, 845, 551] (eos stop) | 257k and 274k cycles; R beats per bank 384k–466k; deepest AXI read queue 9. 2026-12-27 with stand-in layers: 242k and 240k cycles; run 2 also proves that the on-chip weights survive between runs (their DDR copy is overwritten) |
 
-Projection (not a measurement): 28 layers × 33.4k cycles ≈ 0.94 M cycles ≈ **3.1 ms per token for the layers of
-Qwen3-1.7B at 300 MHz** (short context). The lm_head comes on top, and its fast version is the open item above.
+Projection from the measured parts (short context, 300 MHz, Qwen3-1.7B): 28 layers × 29,163 cycles + 808,768 for the
+lm_head ≈ 1.63M cycles ≈ **5.4 ms per token, 185 tokens/s**. Before the 4-channel lm_head and the on-chip weights it was
+4.17M cycles, 72 tokens/s.
 
 ## 3. Golden models and data (`hw/golden/`, Python)
 
@@ -128,18 +136,18 @@ Qwen3-1.7B at 300 MHz** (short context). The lm_head comes on top, and its fast 
 | `images.py` | DDR images (weights, KV, params) | ✅ (used by L7 / O5 / B1) | H |
 | `accel_golden.py` | reduced end-to-end model (O5 / B1) | ✅ | H |
 | `export_*.py`, `format_sweep.py`, `v4_sweep.py` | data export, design studies | ✅ | ➖ |
-| `test_golden.py` | independent checks of the golden models | ✅ 13 tests | H |
+| `test_golden.py` | independent checks of the golden models | ✅ 15 tests (`test_stage_a_real_vectors` not run on 2026-12-27: needs the checkpoint data) | H |
 | perplexity through the bit-exact chain | model-level accuracy of the RTL formats | ⬜ | ➖ |
 
 ## 4. Regression
 
 | Item | State |
 |---|---|
-| `tb/run_all.sh`: 44 lint configurations + 34 test configurations | every entry has passed on its own; **a single full run after today's changes is still to do** |
-| `tb/mutants.sh`: 40 mutants | **40 / 40 caught** (`l4kv_block` first hung its test → loops bounded → caught on re-run; the O5 / B1 mutants caught on their first run) |
+| `tb/run_all.sh`: 49 lint configurations + 42 test configurations | all lint entries pass (2026-12-27); the tests of the blocks changed on 2026-12-27 pass with stand-in layer weights; **a full run with the real checkpoint data is still to do** |
+| `tb/mutants.sh`: 49 mutants | result of the 49-mutant run not recorded; before that 40 / 40 caught (`l4kv_block` first hung its test → loops bounded → caught on re-run; the O5 / B1 mutants caught on their first run) |
 | Second simulator / X-propagation | ⬜ only Verilator (2-state); planned: an `--x-initial unique` run |
 | Reset in the middle of a run | ⬜ |
-| Synthesis / timing / area (DoD 5) | ⬜ needs Vivado |
+| Synthesis / timing / area (DoD 5) | 🟡 every block meets 300 MHz on its own (`PIPELINING.md`); 55% LUT, 61% URAM; placement and routing ⬜ |
 
 ## 5. Bugs and test gaps found (so the next reader knows the checks are real)
 
@@ -156,15 +164,15 @@ Qwen3-1.7B at 300 MHz** (short context). The lm_head comes on top, and its fast 
 
 ## 6. Open items, ranked by my sense of risk × importance
 
-1. ⬜ **Vivado synthesis + timing** for U1–U4, then the full kernel, with per-slice pblocks (S1, B2). Everything
+1. 🟡 **Vivado timing**: per-block synthesis done; the full kernel with per-slice pblocks is next (S1, B2). Everything
    about speed depends on it.
-2. ⬜ **4-channel lm_head** (rows split over the banks, 4 top-K lists merged): from ≈11 ms to ≈2.7 ms per token.
+2. ✅ **4-channel lm_head** (2026-12-27): 3.23M → 0.81M cycles per token.
 3. ⬜ **Perplexity** of the full 28-layer model through `layer_golden` (golden chain, no RTL needed): settles F16 vs
    F8X and int8 KV at model level.
 4. ⬜ **X-initialization run** (`--x-initial unique`, several seeds) of L7 / O5 / B1.
 5. ⬜ **Long-context test**: kv_cache at PMAX boundaries; L7 at position ≥ 64 with a preloaded cache.
 6. ⬜ **Full `run_all.sh`** in one go (≈35–45 min).
-7. ⬜ Unit tests for `buf_reader`, `rope_fetch`, `lm_pstream`, `lm_rfetch` (cheap; today they are covered only end to end).
+7. 🟡 Unit tests for `buf_reader`, `rope_fetch` (cheap; covered only end to end). `lm_pstream`, `lm_rfetch` and `rd_share` have theirs since 2026-12-27.
 8. ⬜ Host program (B3), board bring-up (B4), board questions (B5), GPU baseline (S2).
 
 ## How to update

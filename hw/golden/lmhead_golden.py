@@ -8,6 +8,8 @@ and fetches only K rows at 8 bits:
   3. rescore     exact logit of each candidate with an int8 copy of its row: P8_c = sum_i w8_ci * q_i (exact integer),
                  value_c = P8_c * Ms_c * 2^Es_c where the row scale s_c = max|W_c| / 127 is a bf16 (Ms, Es)
   4. argmax      over the K candidates by (value descending, row index ascending), compared exactly (O2)
+The hardware splits the rows over the 4 DDR channels, each with its own steps 1-4, and takes the best of the 4 winners
+(v4_token_nch).
 E7 (v4_sweep.py, 512 real tokens): a 1-bit sign first pass finds the fp32 argmax in its top 64 only 22% of the time,
 int2 95%, int4 100%. So the first pass is int4; K = 64 rows x 2 KB are fetched for step 3.
 
@@ -123,6 +125,18 @@ def v4_token(q, prep, K, rows=None):
                                prep["sbits"][cand])
     b = best(PM, Es, cand)
     return {"cand": cand, "score": sc[0, sel], "P4": z[0, sel], "PM": PM, "Es": Es, "P": P, "best": int(cand[b])}
+
+
+def v4_token_nch(q, prep, K, nch, rows=None):
+    """V4 split over nch channels (rtl/lm_head.sv): channel c scans the rows r with r % nch == c and keeps its own K
+    best; the token is the exact best of the channel winners. Returns {"best", "ch": the channels' v4_token dicts}.
+    With nch > 1 more rows are rescored (nch * K, always including the K best of the whole vocabulary), so the choice
+    can differ from v4_token's only by a candidate with a higher exact value."""
+    rows = np.arange(prep["w4"].shape[0]) if rows is None else np.asarray(rows)
+    ch = [v4_token(q, prep, K, rows[rows % nch == c]) for c in range(nch)]
+    w = [int(np.nonzero(r["cand"] == r["best"])[0][0]) for r in ch]
+    ids = [r["best"] for r in ch]
+    return {"best": ids[best([r["PM"][i] for r, i in zip(ch, w)], [r["Es"][i] for r, i in zip(ch, w)], ids)], "ch": ch}
 
 
 def evaluate(data_dir, big_dir, Ks=(1, 4, 16, 64, 256)):

@@ -18,8 +18,8 @@ fmt = G.FORMATS[FMT]
 IN = int(os.environ.get("IN", "2048"))
 PL = 32
 NB = IN // PL
-LAT = 6                      # last input beat accepted -> first output beat (in_quant.sv header)
-PERIOD = 2 * NB + 2          # cycles between the first beats of back-to-back vectors
+LAT = 12                     # last input beat accepted -> first output beat (in_quant.sv header)
+PERIOD = 2 * NB + 6          # cycles between the first beats of back-to-back vectors
 bf = Vx.f32_to_bf16_bits
 
 

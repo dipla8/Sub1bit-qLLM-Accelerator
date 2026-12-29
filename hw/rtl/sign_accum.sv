@@ -41,28 +41,22 @@ module sign_accum #(
     logic [WW-1:0] w_in;              // word index of the next accepted beat
 
     // stage 1 registers
-    logic                    v1, f1, end1;
-    logic [WW-1:0]           w1, wl1, rdl;
+    logic                    v1, end1;
+    logic [WW-1:0]           wl1, rdl;
     logic [LANES-1:0]        sg1;
-    logic signed [ACCW-1:0]  zp1, zn1;
 
     logic                    lock, rd_active;
-    logic [WW-1:0]           rd_w;
+    logic [WW-1:0]           rd_w, rd_nxt;
 
     always_ff @(posedge clk) begin
         sg1  <= s_sign;
-        zp1  <= ACCW'(s_z);
-        zn1  <= -ACCW'(s_z);
-        w1   <= w_in;
         wl1  <= s_wlast;
-        f1   <= s_first;
         end1 <= s_last && (w_in == s_wlast);
         if (!rst_n) begin
             v1        <= 1'b0;
             w_in      <= '0;
             lock      <= 1'b0;
             rd_active <= 1'b0;
-            rd_w      <= '0;
         end else begin
             v1 <= accept;
             if (accept) begin
@@ -71,25 +65,43 @@ module sign_accum #(
             end
             if (v1 && end1) begin
                 rd_active <= 1'b1;
-                rd_w      <= '0;
                 rdl       <= wl1;
-            end else if (rd_active && m_ready) begin
-                if (rd_w == rdl) begin
-                    rd_active <= 1'b0;
-                    lock      <= 1'b0;
-                end else begin
-                    rd_w <= rd_w + WW'(1);
-                end
+            end else if (rd_active && m_ready && rd_w == rdl) begin
+                rd_active <= 1'b0;
+                lock      <= 1'b0;
             end
         end
     end
 
-    // one NW-deep accumulator memory per lane (LUTRAM-shaped: 1 write port at w1, 2 async reads at w1 / rd_w)
-    for (genvar l = 0; l < LANES; l++) begin : lane
-        logic signed [ACCW-1:0] acc [NW];
-        always_ff @(posedge clk)
-            if (v1) acc[w1] <= (f1 ? '0 : acc[w1]) + (sg1[l] ? zn1 : zp1);
-        assign m_y[l*ACCW +: ACCW] = acc[rd_w];
+    always_comb begin
+        rd_nxt = rd_w;
+        if (!rst_n || (v1 && end1))                       rd_nxt = '0;
+        else if (rd_active && m_ready && rd_w != rdl)     rd_nxt = rd_w + WW'(1);
+    end
+    always_ff @(posedge clk) rd_w <= rd_nxt;
+
+    // one NW-deep accumulator memory per lane (LUTRAM-shaped: 1 write port at gw, 2 async reads at gw / gr). The lanes
+    // take a large area and the address alone has 61,440 loads at 512 lanes, too many for one register at 300 MHz. So
+    // every GL lanes have their own copy of the stage 1 and read-out registers (keep: synthesis would merge them again).
+    localparam int GL = 16;
+    for (genvar g = 0; g < (LANES + GL - 1) / GL; g++) begin : grp
+        (* keep = "true" *) logic                   gv, gf;
+        (* keep = "true" *) logic [WW-1:0]          gw, gr;
+        (* keep = "true" *) logic signed [ACCW-1:0] gp, gn;
+        always_ff @(posedge clk) begin
+            gv <= rst_n && accept;
+            gf <= s_first;
+            gw <= w_in;
+            gr <= rd_nxt;
+            gp <= ACCW'(s_z);
+            gn <= -ACCW'(s_z);
+        end
+        for (genvar l = g * GL; l < LANES && l < (g + 1) * GL; l++) begin : lane
+            logic signed [ACCW-1:0] acc [NW];
+            always_ff @(posedge clk)
+                if (gv) acc[gw] <= (gf ? '0 : acc[gw]) + (sg1[l] ? gn : gp);
+            assign m_y[l*ACCW +: ACCW] = acc[gr];
+        end
     end
 
     assign s_ready = !lock;

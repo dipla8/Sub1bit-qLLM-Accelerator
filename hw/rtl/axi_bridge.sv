@@ -72,16 +72,28 @@ module axi_bridge #(
     logic [NR-1:0]     cur_v, can, f_rdy;
     logic [WAW-1:0]    cur_a [NR];
     logic [15:0]       cur_n [NR];
+    // Two registered steps per burst, so that a port issues at most every third cycle (its bursts have up to 64 beats):
+    // 1 the burst length and whether it ends the request, 2 whether the return FIFO has room (it can only gain room
+    // until the port issues). A burst that doesn't end the request ends on a 64-word boundary: the next one starts at
+    // the next multiple of 64, whatever the length was.
     logic [6:0]        blen  [NR];
+    logic [NR-1:0]     blv, bend, iss;
     logic [CW-1:0]     resv  [NR];            // FIFO words + beats in flight
     logic [PW-1:0]     rr, pick;
-    logic              any;
+    logic              any, ar_v;
 
     for (genvar p = 0; p < NR; p++) begin : rp
         logic [CW-1:0] fc;
         assign rq_ready[p] = !cur_v[p];
-        assign blen[p]     = (32'(cur_n[p]) < 64 - 32'(cur_a[p][5:0])) ? 7'(cur_n[p]) : 7'(64 - 32'(cur_a[p][5:0]));
-        assign can[p]      = cur_v[p] && 32'(resv[p]) + 32'(blen[p]) <= RFD;
+        logic [6:0] bl;
+        assign bl          = (32'(cur_n[p]) < 64 - 32'(cur_a[p][5:0])) ? 7'(cur_n[p]) : 7'(64 - 32'(cur_a[p][5:0]));
+        assign iss[p]      = (!ar_v || m_axi_arready) && any && 32'(pick) == p;
+        always_ff @(posedge clk) begin
+            blen[p] <= bl;
+            bend[p] <= 16'(bl) == cur_n[p];
+            blv[p]  <= rst_n && cur_v[p] && !iss[p];
+            can[p]  <= rst_n && blv[p] && !iss[p] && 32'(resv[p]) + 32'(blen[p]) <= RFD;
+        end
         assign rd_idle[p]  = !cur_v[p] && resv[p] == '0;
         sync_fifo #(.W(512), .DEPTH(RFD)) u_ret (
             .clk, .rst_n, .s_valid(m_axi_rvalid && 32'(m_axi_rid) == p), .s_ready(f_rdy[p]), .s_data(m_axi_rdata),
@@ -100,7 +112,6 @@ module axi_bridge #(
             end
     end
 
-    logic          ar_v;
     logic [PW-1:0] ar_p;
     logic [WAW-1:0] ar_a;
     logic [6:0]    ar_n;
@@ -125,7 +136,12 @@ module axi_bridge #(
                     cur_a[p] <= rq_addr[p*WAW +: WAW];
                     cur_n[p] <= rq_len[p*16 +: 16];
                 end
-                resv[p] <= resv[p] + ((!ar_v || m_axi_arready) && any && 32'(pick) == p ? CW'(blen[p]) : CW'(0))
+                if (iss[p]) begin
+                    cur_a[p] <= {cur_a[p][WAW-1:6] + (WAW-6)'(1), 6'd0};
+                    cur_n[p] <= cur_n[p] - 16'(blen[p]);
+                    if (bend[p]) cur_v[p] <= 1'b0;
+                end
+                resv[p] <= resv[p] + (iss[p] ? CW'(blen[p]) : CW'(0))
                                    - CW'(rd_valid[p] && rd_ready[p]);
             end
             if (m_axi_arready) ar_v <= 1'b0;
@@ -134,9 +150,6 @@ module axi_bridge #(
                 ar_p        <= pick;
                 ar_a        <= cur_a[pick];
                 ar_n        <= blen[pick];
-                cur_a[pick] <= cur_a[pick] + WAW'(blen[pick]);
-                cur_n[pick] <= cur_n[pick] - 16'(blen[pick]);
-                if (cur_n[pick] == 16'(blen[pick])) cur_v[pick] <= 1'b0;
                 rr          <= PW'((32'(pick) + 1) % NR);
             end
         end

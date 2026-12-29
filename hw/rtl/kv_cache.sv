@@ -82,12 +82,27 @@ module kv_cache #(
     logic           wbusy;
     logic [3:0]     r16;
     assign r16      = pos[3:0];
-    assign wr_valid = wbusy;
-    assign wr_addr  = region(layer, wj) + AW'((32'(pos) >> 4) * 65) + ((wk == 3'd4) ? '0 : AW'(1 + 4 * 32'(r16) + 32'(wk)));
-    assign wr_data  = (wk == 3'd4) ? (512'({nvs[wj], nks[wj]}) << (32 * 32'(r16))) : nt[wj][wk[1:0]];
-    assign wr_strb  = (wk == 3'd4) ? (64'hF << (4 * 32'(r16))) : '1;
+    // The write port is registered (the bank address adder and the AXI port follow it). The block's address takes two
+    // cycles to form, so the first word of a head waits for them.
+    logic [AW-1:0]  wrg, wbl, wbase;
+    logic [1:0]     wset;
+    logic           wgo;
+    assign wgo = wbusy && wset == 2'd2 && (!wr_valid || wr_ready);
+    always_ff @(posedge clk) begin
+        wrg   <= region(layer, wj);
+        wbl   <= AW'((32'(pos) >> 4) * 65);
+        wbase <= wrg + wbl;
+        if (wgo) begin
+            wr_addr <= wbase + ((wk == 3'd4) ? '0 : AW'(1 + 4 * 32'(r16) + 32'(wk)));
+            wr_data <= (wk == 3'd4) ? (512'({nvs[wj], nks[wj]}) << (32 * 32'(r16))) : nt[wj][wk[1:0]];
+            wr_strb <= (wk == 3'd4) ? (64'hF << (4 * 32'(r16))) : '1;
+        end
+        if (!rst_n)        wr_valid <= 1'b0;
+        else if (wgo)      wr_valid <= 1'b1;
+        else if (wr_ready) wr_valid <= 1'b0;
+    end
     logic wr_done_all;
-    assign idle = !wbusy && wr_done_all;
+    assign idle = !wbusy && !wr_valid && wr_done_all;
     always_comb begin
         wr_done_all = 1'b1;
         for (int j = 0; j < HPC; j++) if (have[j] == 4'hF && !written[j]) wr_done_all = 1'b0;
@@ -105,7 +120,6 @@ module kv_cache #(
     logic [1:0]     tw;
     assign a_ready  = ast == AIDLE;
     assign rq_valid = ast == AREQ;
-    assign rq_addr  = region(layer, aj);
     assign rq_len   = alen;
     assign tr       = 4'((32'(bi) - 1) >> 2);
     assign tw       = 2'(32'(bi) - 1);
@@ -134,6 +148,7 @@ module kv_cache #(
             if (n_isv) nvs[n_head] <= n_scale;
             else       nks[n_head] <= n_scale;
         end
+        if (ast == AIDLE) rq_addr <= region(layer, a_head);
         if (ast == ADDR && rd_valid && bi == '0) sc <= rd_data;
         if (!rst_n) begin
             ast     <= AIDLE;
@@ -154,8 +169,11 @@ module kv_cache #(
                         wbusy <= 1'b1;
                         wj    <= HJW'(j);
                         wk    <= '0;
+                        wset  <= '0;
                     end
-            end else if (wr_ready) begin
+            end else if (wset != 2'd2) begin
+                wset <= wset + 2'd1;
+            end else if (wgo) begin
                 if (wk == 3'd4) begin
                     wbusy       <= 1'b0;
                     written[wj] <= 1'b1;
@@ -189,7 +207,7 @@ module kv_cache #(
     end
 
     always_ff @(posedge clk) begin
-        if (l_start && (wbusy || ast != AIDLE)) $error("kv_cache: layer start while busy");
+        if (l_start && (wbusy || wr_valid || ast != AIDLE)) $error("kv_cache: layer start while busy");
         if (n_valid && have[n_head][{n_isv, n_w}] && !l_start) $error("kv_cache: word written twice");
         if (a_valid && a_ready && 32'(pos) >= PMAX) $error("kv_cache: position beyond PMAX");
     end

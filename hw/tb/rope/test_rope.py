@@ -14,7 +14,7 @@ import layer_golden as LG  # noqa: E402
 
 HD, PL = 128, 32
 NBH = HD // PL
-LAT = 4                        # final input beat of a head -> its first output beat (rope.sv header)
+LAT = 12                       # final input beat of a head -> its first output beat (rope.sv header)
 
 
 async def run_pos(dut, cs, sn, heads, byps, p_valid, p_ready, seed):
@@ -42,7 +42,7 @@ async def run_pos(dut, cs, sn, heads, byps, p_valid, p_ready, seed):
 @cocotb.test()
 async def model_positions_full_rate(dut):
     """The model's cos/sin at several positions, random heads with wide exponent spreads, every 4th one bypassed.
-    Bit-exact, latency 3, II = 2 * HD/PL per head."""
+    Bit-exact, latency LAT, II = 2 * HD/PL per head."""
     await start(dut)
     g = model_global()
     rng = np.random.default_rng(1)

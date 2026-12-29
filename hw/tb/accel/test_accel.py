@@ -18,9 +18,10 @@ import accel_golden as AG  # noqa: E402
 import images  # noqa: E402
 import layer_golden as LG  # noqa: E402
 
-NL, NV, K, PMAX, KVBASE, AUXBASE = 2, 1024, 64, 64, 49152, 65536
+NL, NV, K, PMAX, KVBASE, AUXBASE = 2, 1152, 64, 64, 49152, 65536    # 288 rows per channel: 4 groups + a half
+OCN = int(os.environ.get("OCN", "7"))
 BW = int(os.environ.get("BW", "1000"))
-LOW = ("ld", "ws_run", "start", "p_valid", "o_ready", "pw_valid")
+LOW = ("ld", "ws_run", "ws_load", "start", "p_valid", "o_ready", "pw_valid")
 
 
 async def setup(dut, Ws, g, emb, sp):
@@ -28,7 +29,7 @@ async def setup(dut, Ws, g, emb, sp):
     d = Path(os.environ["IMGDIR"])
     d.mkdir(parents=True, exist_ok=True)
     for c in range(4):
-        img = dict(enumerate(images.weight_blob(Ws, c)))
+        img = dict(enumerate(images.split_blob(images.weight_blob(Ws, c), OCN)))
         AG.aux_image(c, AUXBASE, emb, sp, g["inv_freq"], PMAX, img)
         images.write_hex(d / f"ddr{c}.hex", img)
     dut.ld.value = 1
@@ -38,6 +39,8 @@ async def setup(dut, Ws, g, emb, sp):
         dut.pw_addr.value, dut.pw_data.value, dut.pw_valid.value = a, w, 1
         await RisingEdge(dut.clk)
     dut.pw_valid.value = 0
+    dut.ws_load.value = 1
+    await RisingEdge(dut.clk)
     dut.ws_run.value = 1
     await RisingEdge(dut.clk)
 
@@ -112,7 +115,7 @@ async def generate_tokens(dut):
     assert not int(dut.busy.value), "still busy after the last id"
     rd = int(dut.st_rd.value)
     words = [[(rd >> (32 * (3 * c + k))) & 0xFFFFFFFF for k in range(3)] for c in range(4)]
-    res = {"bw_words_per_cycle": BW / 1000, "prompt": prompt, "generated": ids, "cycles_at_output": times,
+    res = {"bw_words_per_cycle": BW / 1000, "vocab": NV, "on_chip_every": OCN, "prompt": prompt, "generated": ids, "cycles_at_output": times,
            "ddr_words_per_channel_weights_kv_aux": words}
-    (DATA / f"o5_run_bw{BW}.json").write_text(json.dumps(res, indent=1), encoding="utf-8", newline="\n")
+    (DATA / f"o5_run_bw{BW}{'' if OCN == 7 else f'_ocn{OCN}'}.json").write_text(json.dumps(res, indent=1), encoding="utf-8", newline="\n")
     dut._log.info(f"ids {ids} at cycles {times}; DDR words (weights, kv, aux) {words}")

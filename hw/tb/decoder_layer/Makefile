@@ -1,18 +1,20 @@
 # L7 decoder_layer on 4 simulated DDR channels (wrapper dl_tb.sv). Run inside WSL with ~/venvs/hw active:
 #   make                                   functional tests, unlimited DDR bandwidth (1 word / cycle / channel)
 #   make BW=755 TESTCASE=perf              M3: the U250's 0.755 words / cycle per channel
+#   make BW=755 OCN=7 TESTCASE=perf        the same with every 7th weight word on chip, as in accel_u250
 SIM ?= verilator
 TOPLEVEL_LANG = verilog
 RTL := $(abspath $(CURDIR)/../../rtl)
 VERILOG_SOURCES = $(addprefix $(RTL)/,bf16_pkg.sv addtree_pipe.sv sync_fifo.sv sign_addtree.sv sign_accum.sv \
     in_quant.sv out_conv.sv lowrank_slice.sv slice_reduce.sv rmsnorm.sv rope.sv fwht.sv ew_bf16.sv attn_head.sv \
-    kv_cache.sv buf_reader.sv decoder_layer.sv ddr_model.sv weight_streamer.sv) $(CURDIR)/dl_tb.sv
+    kv_cache.sv bram_sdp.sv buf_reader.sv decoder_layer.sv ddr_model.sv uram_sdp.sv weight_streamer.sv) $(CURDIR)/dl_tb.sv
 TOPLEVEL = dl_tb
 MODULE = test_decoder_layer
 BW ?= 1000
-export BW
-PARAMS = -GBWN=$(BW)
-SIM_BUILD ?= $(HOME)/hwbuild/decoder_layer_bw$(BW)
+OCN ?= 0
+export BW OCN
+PARAMS = -GBWN=$(BW) -GOCN=$(OCN)
+SIM_BUILD ?= $(HOME)/hwbuild/decoder_layer_bw$(BW)_ocn$(OCN)
 IMGDIR ?= $(SIM_BUILD)/img
 export IMGDIR
 PLUSARGS += +IMGDIR=$(IMGDIR)

@@ -4,24 +4,28 @@
 //
 //   token_ctrl   (O3 + O4) the token loop and the embedding-row fetch (the embedding is the bf16 lm_head: tied)
 //   decoder_layer (L7)  one layer per command; 4 slices, one per DDR channel
-//   v4_lmhead    (O2)  int4 first pass over NV rows (lm_pstream) + K int8 candidate rows (lm_rfetch) -> the id
+//   lm_head      (O2)  on every channel: int4 first pass over a quarter of the NV rows (lm_pstream) + K int8 candidate
+//                      rows (lm_rfetch) -> the best of the 4 channel winners is the id
 //   rope_fetch         the RoPE row of the token's position, fetched before its layer 0
-//   weight_streamer x4 (M2) each channel's weight records, looping over the NL layers
+//   weight_streamer x4 (M2) each channel's weight records, looping over the NL layers; every OCN-th word comes from
+//                      on-chip UltraRAM (OCN = 0: all from DDR)
 // Glue: the token loop's l_* (start layer l_idx at l_pos) becomes a LAYER command (with the RoPE fetch first for
 // layer 0; c_load on layer 0 takes the embedding row from token_ctrl's x_*), l_done the engine's done. h_* becomes
-// a FINAL command (final norm -> v4_lmhead x_*) and starts the int4 stream; v4's m_* is the loop's hr_*.
+// a FINAL command (final norm -> lm_head x_*) and starts the 4 int4 streams; lm_head's m_* is the loop's hr_*.
 //
 // DDR: 4 channels, 3 read ports each (port 3c+0 weights, 3c+1 KV cache, 3c+2 aux) and one write port (KV).
-//   aux ports: channel 0 embedding rows (EMB_BASE + id * 64), channel 1 RoPE table (ROPE_BASE + 4 * pos),
-//              channel 2 int4 lm_head groups (P_BASE), channel 3 int8 lm_head rows (R_BASE + id * 33)
-//   each channel: weight blob at 0 (NL * WPL words), KV cache at KVBASE (golden/images.py builds all of these)
+//   each channel: weight blob at 0 (NL * WPL words), KV cache at KVBASE, aux region at AUXBASE (golden/images.py and
+//   accel_golden.aux_image build all of these). Vocabulary row r is on channel r % 4, as its row i = r / 4.
+//   aux region: int4 lm_head groups at P_BASE, int8 lm_head rows at R_BASE + i * 33, then at T_BASE on channel 0 the
+//   embedding rows (T_BASE + id * 64) and on channel 1 the RoPE table (T_BASE + 4 * pos). rd_share puts them on the
+//   one aux port: a token uses its embedding and RoPE rows before its layers, the int4 rows after them, the int8
+//   rows after those, and the next embedding row only once the id is known.
 // Parameter memories of the engine: pw_* (decoder_layer header), written once by the host before `start`.
 // wr_quiet: every accepted KV write is visible to reads (always 1 on ddr_model; on AXI, no B response outstanding).
 // A layer is reported done only after it, so the next token's KV read of that layer sees this token's K/V.
 // ws_run: the weight streamers run (from layer 0, word 0) only while it is high: low until the DDR images and the
 // bank addresses are valid, and low between runs so every run starts aligned with layer 0.
-// One lm_head slice (NV rows, V0 = 0): the reduced-vocabulary configuration of tb/accel. The full vocabulary splits
-// the rows over the 4 channels with a merge of the 4 top-K lists (not built: PROGRESS.md O2 note).
+// ws_load: stable while ws_run is low; 1 = the next run first loads the on-chip weights from DDR (needed once).
 module accel_core #(
     parameter int NL        = 28,
     parameter int LW        = 5,
@@ -34,10 +38,8 @@ module accel_core #(
     parameter int AW        = 20,
     parameter int WPL       = 23936,
     parameter int KVBASE    = 0,
-    parameter int EMB_BASE  = 0,
-    parameter int ROPE_BASE = 0,
-    parameter int P_BASE    = 0,
-    parameter int R_BASE    = 0
+    parameter int AUXBASE   = 0,
+    parameter int OCN       = 7
 ) (
     input  logic                clk,
     input  logic                rst_n,
@@ -58,6 +60,7 @@ module accel_core #(
     input  logic [511:0]        pw_data,
     input  logic                wr_quiet,
     input  logic                ws_run,
+    input  logic                ws_load,
     output logic [11:0]         rq_valid,
     input  logic [11:0]         rq_ready,
     output logic [12*AW-1:0]    rq_addr,
@@ -72,6 +75,16 @@ module accel_core #(
     output logic [4*64-1:0]     wr_strb
 );
     localparam int LIW = (NL > 1) ? $clog2(NL) : 1;
+    localparam int NVC    = (NV + 3) / 4;                          // lm_head rows per channel (channel 0: the most)
+    localparam int P_BASE = AUXBASE;
+    localparam int R_BASE = P_BASE + NVC * 16 + (NVC + 63) / 64;   // after the int4 rows and their scale words
+    localparam int T_BASE = R_BASE + NVC * 33;
+
+    // the channels' own tables on the aux ports: 0 = embedding rows (channel 0), 1 = RoPE rows (channel 1)
+    logic [1:0]       tq_v, tq_r, td_v, td_r;
+    logic [2*AW-1:0]  tq_a;
+    logic [2*16-1:0]  tq_l;
+    logic [2*512-1:0] td_d;
 
     // ---------------------------------------------------------------- token loop + embedding fetch (channel 0 aux)
     logic            l_valid, l_ready, l_done, h_valid, h_ready, hr_valid, hr_ready;
@@ -81,10 +94,10 @@ module accel_core #(
     logic            x_valid, x_ready, x_last;
     logic [511:0]    x_data;
 
-    token_ctrl #(.NL(NL), .IDW(IDW), .PW(PW), .NGW(NGW), .PMAX(PMAX), .NW(64), .AW(AW), .BASE(EMB_BASE)) u_tok (
+    token_ctrl #(.NL(NL), .IDW(IDW), .PW(PW), .NGW(NGW), .PMAX(PMAX), .NW(64), .AW(AW), .BASE(T_BASE)) u_tok (
         .clk, .rst_n, .start, .plen, .max_new, .eos, .busy, .p_valid, .p_ready, .p_id,
-        .rq_valid(rq_valid[2]), .rq_ready(rq_ready[2]), .rq_addr(rq_addr[2*AW +: AW]), .rq_len(rq_len[2*16 +: 16]),
-        .rd_valid(rd_valid[2]), .rd_ready(rd_ready[2]), .rd_data(rd_data[2*512 +: 512]),
+        .rq_valid(tq_v[0]), .rq_ready(tq_r[0]), .rq_addr(tq_a[0 +: AW]), .rq_len(tq_l[0 +: 16]),
+        .rd_valid(td_v[0]), .rd_ready(td_r[0]), .rd_data(td_d[0 +: 512]),
         .x_valid, .x_ready, .x_data, .x_last,
         .l_valid, .l_ready, .l_idx, .l_pos, .l_done, .h_valid, .h_ready, .h_pos,
         .hr_valid, .hr_ready, .hr_id, .o_valid, .o_ready, .o_id, .o_last
@@ -93,10 +106,10 @@ module accel_core #(
     // ---------------------------------------------------------------- RoPE rows (channel 1 aux)
     logic            rf_v, rf_r, rf_done;
     logic [1023:0]   cs, sn;
-    rope_fetch #(.AW(AW), .BASE(ROPE_BASE), .PW(PW)) u_rope (
+    rope_fetch #(.AW(AW), .BASE(T_BASE), .PW(PW)) u_rope (
         .clk, .rst_n, .req_valid(rf_v), .req_ready(rf_r), .req_pos(l_pos), .done(rf_done), .cs, .sn,
-        .rq_valid(rq_valid[5]), .rq_ready(rq_ready[5]), .rq_addr(rq_addr[5*AW +: AW]), .rq_len(rq_len[5*16 +: 16]),
-        .rd_valid(rd_valid[5]), .rd_ready(rd_ready[5]), .rd_data(rd_data[5*512 +: 512])
+        .rq_valid(tq_v[1]), .rq_ready(tq_r[1]), .rq_addr(tq_a[AW +: AW]), .rq_len(tq_l[16 +: 16]),
+        .rd_valid(td_v[1]), .rd_ready(td_r[1]), .rd_data(td_d[512 +: 512])
     );
 
     // ---------------------------------------------------------------- weight streams (port 3c) and the engine
@@ -105,8 +118,8 @@ module accel_core #(
     logic [4*AW-1:0]  kq_a;
     logic [4*16-1:0]  kq_l;
     for (genvar c = 0; c < 4; c++) begin : ch
-        weight_streamer #(.AW(AW), .BASE(0), .NWORDS(NL * WPL), .BURST(64), .FD(256)) u_ws (
-            .clk, .rst_n(rst_n && ws_run), .rq_valid(rq_valid[3*c]), .rq_ready(rq_ready[3*c]), .rq_addr(rq_addr[3*c*AW +: AW]),
+        weight_streamer #(.AW(AW), .BASE(0), .NWORDS(NL * WPL), .BURST(64), .FD(256), .OCN(OCN)) u_ws (
+            .clk, .rst_n(rst_n && ws_run), .oc_load(ws_load), .rq_valid(rq_valid[3*c]), .rq_ready(rq_ready[3*c]), .rq_addr(rq_addr[3*c*AW +: AW]),
             .rq_len(rq_len[3*c*16 +: 16]), .rd_valid(rd_valid[3*c]), .rd_ready(rd_ready[3*c]),
             .rd_data(rd_data[3*c*512 +: 512]), .m_valid(w_v[c]), .m_ready(w_r[c]), .m_data(w_d[c*512 +: 512])
         );
@@ -132,28 +145,57 @@ module accel_core #(
         .kw_strb(wr_strb)
     );
 
-    // ---------------------------------------------------------------- lm_head (int4 stream: ch 2 aux, rows: ch 3 aux)
-    logic            ps_start, ps_busy, pp_v, pp_r, cc_v, cc_r, cc_l, rr_v, rr_r;
-    logic [511:0]    pp_d, rr_d;
-    logic [7:0]      pp_a;
-    logic [IDW-1:0]  cc_i, rr_i;
-    logic [15:0]     rr_s;
-    lm_pstream #(.AW(AW), .BASE(P_BASE), .NV(NV), .H(2048)) u_ps (
-        .clk, .rst_n, .start(ps_start), .busy(ps_busy),
-        .rq_valid(rq_valid[8]), .rq_ready(rq_ready[8]), .rq_addr(rq_addr[8*AW +: AW]), .rq_len(rq_len[8*16 +: 16]),
-        .rd_valid(rd_valid[8]), .rd_ready(rd_ready[8]), .rd_data(rd_data[8*512 +: 512]),
-        .p_valid(pp_v), .p_ready(pp_r), .p_data(pp_d), .p_a(pp_a)
-    );
-    lm_rfetch #(.AW(AW), .BASE(R_BASE), .IW(IDW)) u_rf (
-        .clk, .rst_n, .c_valid(cc_v), .c_ready(cc_r), .c_idx(cc_i),
-        .rq_valid(rq_valid[11]), .rq_ready(rq_ready[11]), .rq_addr(rq_addr[11*AW +: AW]),
-        .rq_len(rq_len[11*16 +: 16]), .rd_valid(rd_valid[11]), .rd_ready(rd_ready[11]),
-        .rd_data(rd_data[11*512 +: 512]), .r_valid(rr_v), .r_ready(rr_r), .r_data(rr_d), .r_scale(rr_s), .r_idx(rr_i)
-    );
-    v4_lmhead #(.H(2048), .NV(NV), .V0(0), .K(K), .PL(32), .IW(IDW)) u_lm (
+    // ---------------------------------------------------------------- lm_head on all 4 channels (aux ports)
+    logic [3:0]       ps_busy, pp_v, pp_r, cc_v, cc_r, rr_v, rr_r;
+    logic [4*512-1:0] pp_d, rr_d;
+    logic [4*8-1:0]   pp_a;
+    logic [4*IDW-1:0] cc_i, rr_i;
+    logic [4*16-1:0]  rr_s;
+    logic             ps_start;
+    for (genvar c = 0; c < 4; c++) begin : lm
+        // port 3c+2: 0 = the channel's own table (embedding / RoPE rows), 1 = int4 rows, 2 = int8 candidate rows
+        logic [2:0]      sq_v, sq_r, sd_v, sd_r;
+        logic [3*AW-1:0] sq_a;
+        logic [3*16-1:0] sq_l;
+        logic [511:0]    sd_d;
+        rd_share #(.N(3), .AW(AW)) u_sh (
+            .clk, .rst_n, .s_rq_valid(sq_v), .s_rq_ready(sq_r), .s_rq_addr(sq_a), .s_rq_len(sq_l),
+            .s_rd_valid(sd_v), .s_rd_ready(sd_r), .s_rd_data(sd_d),
+            .m_rq_valid(rq_valid[3*c+2]), .m_rq_ready(rq_ready[3*c+2]), .m_rq_addr(rq_addr[(3*c+2)*AW +: AW]),
+            .m_rq_len(rq_len[(3*c+2)*16 +: 16]), .m_rd_valid(rd_valid[3*c+2]), .m_rd_ready(rd_ready[3*c+2]),
+            .m_rd_data(rd_data[(3*c+2)*512 +: 512])
+        );
+        if (c < 2) begin : tab
+            assign sq_v[0]        = tq_v[c];
+            assign tq_r[c]        = sq_r[0];
+            assign sq_a[0 +: AW]  = tq_a[c*AW +: AW];
+            assign sq_l[0 +: 16]  = tq_l[c*16 +: 16];
+            assign td_v[c]        = sd_v[0];
+            assign sd_r[0]        = td_r[c];
+            assign td_d[c*512 +: 512] = sd_d;
+        end else begin : notab
+            assign sq_v[0]        = 1'b0;
+            assign sq_a[0 +: AW]  = '0;
+            assign sq_l[0 +: 16]  = '0;
+            assign sd_r[0]        = 1'b1;
+            wire unused_t = &{1'b0, sq_r[0], sd_v[0]};
+        end
+        lm_pstream #(.AW(AW), .BASE(P_BASE), .NV((NV + 3 - c) / 4), .H(2048)) u_ps (
+            .clk, .rst_n, .start(ps_start), .busy(ps_busy[c]),
+            .rq_valid(sq_v[1]), .rq_ready(sq_r[1]), .rq_addr(sq_a[AW +: AW]), .rq_len(sq_l[16 +: 16]),
+            .rd_valid(sd_v[1]), .rd_ready(sd_r[1]), .rd_data(sd_d),
+            .p_valid(pp_v[c]), .p_ready(pp_r[c]), .p_data(pp_d[c*512 +: 512]), .p_a(pp_a[c*8 +: 8])
+        );
+        lm_rfetch #(.AW(AW), .BASE(R_BASE), .IW(IDW), .LGS(2)) u_rf (
+            .clk, .rst_n, .c_valid(cc_v[c]), .c_ready(cc_r[c]), .c_idx(cc_i[c*IDW +: IDW]),
+            .rq_valid(sq_v[2]), .rq_ready(sq_r[2]), .rq_addr(sq_a[2*AW +: AW]), .rq_len(sq_l[32 +: 16]),
+            .rd_valid(sd_v[2]), .rd_ready(sd_r[2]), .rd_data(sd_d), .r_valid(rr_v[c]), .r_ready(rr_r[c]),
+            .r_data(rr_d[c*512 +: 512]), .r_scale(rr_s[c*16 +: 16]), .r_idx(rr_i[c*IDW +: IDW])
+        );
+    end
+    lm_head #(.H(2048), .NV(NV), .NCH(4), .K(K), .PL(32), .IW(IDW)) u_lm (
         .clk, .rst_n, .x_valid(f_valid), .x_ready(f_ready), .x_h(f_data),
-        .p_valid(pp_v), .p_ready(pp_r), .p_data(pp_d), .p_a(pp_a),
-        .c_valid(cc_v), .c_ready(cc_r), .c_idx(cc_i), .c_last(cc_l),
+        .p_valid(pp_v), .p_ready(pp_r), .p_data(pp_d), .p_a(pp_a), .c_valid(cc_v), .c_ready(cc_r), .c_idx(cc_i),
         .r_valid(rr_v), .r_ready(rr_r), .r_data(rr_d), .r_scale(rr_s), .r_idx(rr_i),
         .m_valid(hr_valid), .m_ready(hr_ready), .m_idx(hr_id)
     );
@@ -189,5 +231,5 @@ module accel_core #(
             endcase
         end
     end
-    wire unused_ok = &{1'b0, x_last, cc_l, ps_busy, e_busy};
+    wire unused_ok = &{1'b0, x_last, ps_busy, e_busy};
 endmodule

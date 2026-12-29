@@ -12,9 +12,9 @@
 // maximum (the store size). The layer engine runs every linear of a layer (IN = 2048 or 6144) through one instance.
 // An all-zero vector gives q = 0 and an unspecified e_z (the linear's output is +0 whatever e_z is).
 //
-// Latency: the first output beat is on m_* 6 cycles after the vector's final input beat is accepted
-// (2 pass-1 stages, 1 exponent cycle, 2 pass-2 stages, 1 FIFO cycle). Pass 2 emits one beat per cycle while
-// m_ready is high. Vector period 2 * IN/PL + 2 cycles (the passes don't overlap; the store is single). Both
+// Latency: the first output beat is on m_* 12 cycles after the vector's final input beat is accepted
+// (an input register, 5 pass-1 stages, 1 exponent cycle, 4 pass-2 stages, 1 FIFO cycle). Pass 2 emits one beat per cycle while
+// m_ready is high. Vector period 2 * IN/PL + 6 cycles (the passes don't overlap; the store is single). Both
 // figures are asserted by tb/in_quant.
 module in_quant #(
     parameter int IN    = 2048,
@@ -45,7 +45,7 @@ module in_quant #(
     localparam int BW  = $clog2(NB + 1);
     localparam int GRW = (NGR > 1) ? $clog2(NGR) : 1;
     localparam int IW  = (NB > 1) ? $clog2(NB) : 1;
-    localparam int FD  = 4;                               // output FIFO depth
+    localparam int FD  = 8;                               // output FIFO depth: covers the 5 cycles issue -> FIFO
     localparam int CW  = $clog2(FD + 1);
     localparam logic [XW-1:0] QMAX = XW'((1 << (XW - 1)) - 1);
     localparam int ELW = 1 + 16 + EW;                     // stored element: sign, P, Ep
@@ -70,26 +70,6 @@ module in_quant #(
         return (ef == 8'd0) ? EW'(1 - 134) : EW'($signed({1'b0, ef})) - EW'(134);
     endfunction
 
-    // round-to-nearest-even of P / 2^s (s <= 0: exact left shift), saturated to QMAX
-    function automatic logic [XW-1:0] quant(input logic [15:0] P, input logic signed [EW-1:0] s);
-        logic [31:0] v;
-        logic [15:0] fl, rem, half;
-        logic [4:0]  k;
-        if (s <= 0) begin
-            k = (s < -EW'(XW - 1)) ? 5'(XW - 1) : 5'(-s);
-            v = {16'd0, P} << k;
-        end else if (s > EW'(16)) begin
-            v = '0;
-        end else begin
-            k    = 5'(s);
-            fl   = P >> k;
-            rem  = P & ((16'd1 << k) - 16'd1);
-            half = 16'd1 << (k - 5'd1);
-            v    = {16'd0, fl} + {31'd0, (rem > half) || (rem == half && fl[0])};
-        end
-        return (v > 32'(QMAX)) ? QMAX : v[XW-1:0];
-    endfunction
-
     typedef enum logic [1:0] {P1, DRAIN, P2} st_t;
     st_t st;
 
@@ -100,68 +80,87 @@ module in_quant #(
     assign acc_in   = s_valid && s_ready;
     assign nlast_in = ((nin == '0) ? BW'(s_nb) : nbv) - BW'(1);    // s_nb is sampled with the first beat
 
-    // stage B: products, exponents, log2 per lane
-    logic                    vB;
-    logic [BW-1:0]           bB;
-    logic [PL-1:0]           sgB, nzB;
-    logic [15:0]             PB [PL];
-    logic signed [EW-1:0]    EpB [PL], lgB [PL];
+    // stage A: products and exponents per lane
+    // (behind an input register: the products take most of a cycle, and the inputs come through FIFOs and muxes)
+    logic                    vI, vA, vB, vC, vD;
+    logic [BW-1:0]           bI, bA, bB, bC, bD;
+    logic [PL*16-1:0]        xI, spI;
+    always_ff @(posedge clk) begin
+        xI  <= s_x;
+        spI <= s_sp;
+    end
+    logic [PL-1:0]           sgA;
+    logic [15:0]             PA [PL];
+    logic signed [EW-1:0]    EpA [PL];
+
+    // stage B: element word, and floor(log2 |p|) as an unsigned key {non-zero, biased log2}: a zero lane is 0, below
+    // every non-zero lane, so that one maximum over keys finds both "any non-zero" and the largest exponent
+    logic [PL*ELW-1:0]       stB;
+    logic [EW:0]             kB [PL];
 
     for (genvar i = 0; i < PL; i++) begin : dec
-        logic [15:0] xb, sb, P;
-        logic signed [EW-1:0] Ep;
-        assign xb = s_x[i*16 +: 16];
-        assign sb = s_sp[i*16 +: 16];
-        assign P  = 16'(sig8(xb[14:0])) * 16'(sig8(sb[14:0]));
-        assign Ep = exp8(xb[14:7]) + exp8(sb[14:7]);
+        logic [15:0] xb, sb;
+        logic signed [EW-1:0] lg;
+        assign xb = xI[i*16 +: 16];
+        assign sb = spI[i*16 +: 16];
+        assign lg = EW'(bitlen16(PA[i])) - EW'(1) + EpA[i];
         always_ff @(posedge clk) begin
-            sgB[i] <= xb[15] ^ sb[15];
-            nzB[i] <= P != 16'd0;
-            PB[i]  <= P;
-            EpB[i] <= Ep;
-            lgB[i] <= EW'(bitlen16(P)) - EW'(1) + Ep;
+            sgA[i] <= xb[15] ^ sb[15];
+            PA[i]  <= 16'(sig8(xb[14:0])) * 16'(sig8(sb[14:0]));
+            EpA[i] <= exp8(xb[14:7]) + exp8(sb[14:7]);
+            stB[i*ELW +: ELW] <= {sgA[i], PA[i], EpA[i]};
+            kB[i]  <= (PA[i] != 16'd0) ? {1'b1, ~lg[EW-1], lg[EW-2:0]} : '0;
         end
     end
 
-    // stage C: beat maximum of log2 over non-zero lanes, store write, group / vector maxima
-    logic                 bnz;
-    logic signed [EW-1:0] bmax;
+    // stages C, D: beat maximum as a tree, PL -> NQ -> 1
+    localparam int NQ = (PL > 8) ? PL / 8 : 1;
+    localparam int QL = PL / NQ;
+    logic [EW:0] kC [NQ], mC [NQ], kD, mD;
+    for (genvar q = 0; q < NQ; q++) begin : mx
+        always_comb begin
+            logic [EW:0] n [QL];
+            for (int i = 0; i < QL; i++) n[i] = kB[q*QL+i];
+            for (int w = QL / 2; w > 0; w = w / 2)
+                for (int i = 0; i < w; i++) n[i] = (n[2*i] > n[2*i+1]) ? n[2*i] : n[2*i+1];
+            mC[q] = n[0];
+        end
+    end
     always_comb begin
-        bnz  = 1'b0;
-        bmax = '0;
-        for (int i = 0; i < PL; i++)
-            if (nzB[i] && (!bnz || lgB[i] > bmax)) begin
-                bnz  = 1'b1;
-                bmax = lgB[i];
-            end
+        logic [EW:0] n [NQ];
+        n = kC;
+        for (int w = NQ / 2; w > 0; w = w / 2)
+            for (int i = 0; i < w; i++) n[i] = (n[2*i] > n[2*i+1]) ? n[2*i] : n[2*i+1];
+        mD = n[0];
     end
 
-    logic [ELW-1:0]       store [NB][PL];
-    logic signed [EW-1:0] gmax [NGR];
-    logic                 gnz  [NGR];
-    logic signed [EW-1:0] tmax;
-    logic                 tnz;
-    logic [GRW-1:0]       gB;
-    logic                 firstB;
-    assign gB     = GRW'(bB / BW'(BPG));
-    assign firstB = (bB % BW'(BPG)) == '0;
-
-    for (genvar i = 0; i < PL; i++) begin : wr
-        always_ff @(posedge clk) if (vB) store[IW'(bB)][i] <= {sgB[i], PB[i], EpB[i]};
-    end
-
+    logic [PL*ELW-1:0]    store [NB];                     // one word per beat, so that it maps to RAM
     always_ff @(posedge clk) begin
-        if (vB) begin
-            if (firstB || (bnz && (!gnz[gB] || bmax > gmax[gB]))) begin
-                gmax[gB] <= bmax;
-                gnz[gB]  <= bnz;
-            end
-            if (bB == '0 || (bnz && (!tnz || bmax > tmax))) begin
-                tmax <= bmax;
-                tnz  <= bnz;
-            end
-        end
+        bI <= nin;
+        bA <= bI;
+        bB <= bA;
+        bC <= bB;
+        bD <= bC;
+        kC <= mC;
+        kD <= mD;
+        if (vB) store[IW'(bB)] <= stB;
     end
+
+    // stage E: group / vector maxima
+    logic [EW:0]          gk [NGR];
+    logic [EW:0]          tk;
+    logic [GRW-1:0]       gD;
+    logic                 firstD;
+    assign gD     = GRW'(bD / BW'(BPG));
+    assign firstD = (bD % BW'(BPG)) == '0;
+    always_ff @(posedge clk)
+        if (vD) begin
+            if (firstD || kD > gk[gD])  gk[gD] <= kD;
+            if (bD == '0 || kD > tk)    tk     <= kD;
+        end
+    function automatic logic signed [EW-1:0] klog(input logic [EW:0] k);
+        return k[EW] ? {~k[EW-1], k[EW-2:0]} : '0;
+    endfunction
 
     // ---------------------------------------------------------------- exponents of the vector
     logic signed [EW-1:0] etop, ez;
@@ -175,39 +174,63 @@ module in_quant #(
 
     // stage P: store read and the group exponent
     logic                 vP, lastP;
-    logic [ELW-1:0]       elP [PL];
+    logic [PL*ELW-1:0]    stP;
     logic signed [EW-1:0] egP;
     logic [GRW-1:0]       gO;
-    assign gO = GRW'(nout / BW'(BPG));
+    logic [EW:0]          gkO;
+    logic signed [EW-1:0] egO;
+    assign gO  = GRW'(nout / BW'(BPG));
+    assign gkO = gk[gO];
+    assign egO = klog(gkO) - EW'(XW - 2);
 
-    // stage Q: quantized lanes
-    logic                 vQ, lastQ;
+    // Stages S, T, Q: q = sat(RNE(P / 2^s)), s = e_g - Ep (s <= 0: exact left shift; s > 16: 0), with the sign.
+    // S: the shift; T: the shifted value and its round-up bit; Q: round, saturate, negate.
+    logic                 vS, lastS, vT, lastT, vQ, lastQ;
+    logic [SHW-1:0]       shS, shT, shQ;
+    logic signed [EW-1:0] ezP, ezS, ezT, ezQ;             // e_z travels along: the next vector may already be in pass 1
     logic [PL*XW-1:0]     qQ;
-    logic [SHW-1:0]       shQ;
 
     always_ff @(posedge clk) begin
-        vP    <= issue;
+        stP <= store[IW'(nout)];
+        ezP <= ez;
+        if (GROUP == 0 || !gkO[EW] || egO < ez) egP <= (GROUP == 0) ? etop : ez;
+        else                                    egP <= egO;
         lastP <= nout == nbv - BW'(1);
-        for (int i = 0; i < PL; i++) elP[i] <= store[IW'(nout)][i];
-        if (GROUP == 0 || !gnz[gO] || gmax[gO] - EW'(XW - 2) < ez) egP <= (GROUP == 0) ? etop : ez;
-        else                                                          egP <= gmax[gO] - EW'(XW - 2);
+        shS   <= SHW'(egP - ezP);
+        {ezS, ezT, ezQ}       <= {ezP, ezS, ezT};
+        {shT, shQ}            <= {shS, shT};
+        {lastS, lastT, lastQ} <= {lastP, lastS, lastT};
     end
 
     for (genvar i = 0; i < PL; i++) begin : qz
-        logic [XW-1:0] mag;
-        assign mag = quant(elP[i][EW +: 16], egP - $signed(elP[i][EW-1:0]));
-        always_ff @(posedge clk) qQ[i*XW +: XW] <= elP[i][ELW-1] ? -mag : mag;
-    end
-    always_ff @(posedge clk) begin
-        vQ    <= vP;
-        lastQ <= lastP;
-        shQ   <= SHW'(egP - ez);
+        logic                 sgS, sgT, leftS, zeroS, upT;
+        logic [15:0]          PS;
+        logic [4:0]           kS;
+        logic signed [EW-1:0] EpP, s, ns;
+        logic [31:0]          rs, vT32, w;
+        assign EpP = stP[i*ELW +: EW];
+        assign s   = egP - EpP;
+        assign ns  = EpP - egP;
+        assign rs  = {PS, 16'd0} >> kS;                   // {integer part, round bit, sticky bits}
+        assign w   = vT32 + 32'(upT);
+        always_ff @(posedge clk) begin
+            sgS   <= stP[i*ELW + ELW - 1];
+            PS    <= stP[i*ELW + EW +: 16];
+            leftS <= s <= 0;
+            zeroS <= s > EW'(16);
+            kS    <= (s > 0) ? 5'(s) : (ns > EW'(XW - 1)) ? 5'(XW - 1) : 5'(ns);
+            sgT   <= sgS;
+            vT32  <= leftS ? {16'd0, PS} << kS : zeroS ? '0 : {16'd0, rs[31:16]};
+            upT   <= !leftS && !zeroS && rs[15] && (rs[16] || rs[14:0] != 15'd0);
+            if (w[31:XW-1] != '0) qQ[i*XW +: XW] <= sgT ? -QMAX : QMAX;
+            else                  qQ[i*XW +: XW] <= sgT ? -w[XW-1:0] : w[XW-1:0];
+        end
     end
 
     assign fifo_wr = vQ;
     sync_fifo #(.W(OW), .DEPTH(FD)) u_fifo (
         .clk, .rst_n,
-        .s_valid(fifo_wr), .s_ready(fifo_rdy), .s_data({qQ, shQ, ez, lastQ}),
+        .s_valid(fifo_wr), .s_ready(fifo_rdy), .s_data({qQ, shQ, ezQ, lastQ}),
         .m_valid, .m_ready, .m_data({m_q, m_sh, m_ez, m_last}), .count(fifo_cnt)
     );
 
@@ -218,20 +241,21 @@ module in_quant #(
             nin      <= '0;
             ndone    <= '0;
             nout     <= '0;
-            vB       <= 1'b0;
+            {vI, vA, vB, vC, vD} <= '0;
+            {vP, vS, vT, vQ} <= '0;
             inflight <= '0;
         end else begin
-            vB <= acc_in;
+            {vI, vA, vB, vC, vD} <= {acc_in, vI, vA, vB, vC};
+            {vP, vS, vT, vQ} <= {issue, vP, vS, vT};
             if (acc_in) begin
-                bB  <= nin;
                 if (nin == '0) nbv <= BW'(s_nb);
                 nin <= (nin == nlast_in) ? '0 : nin + BW'(1);
                 if (nin == nlast_in) st <= DRAIN;
             end
-            if (vB) ndone <= ndone + BW'(1);
-            if (st == DRAIN && ndone == nbv && !vB) begin   // last store write and maxima are in
+            if (vD) ndone <= ndone + BW'(1);
+            if (st == DRAIN && ndone == nbv) begin          // last store write and maxima are in
                 st    <= P2;
-                etop  <= tmax - EW'(XW - 2);
+                etop  <= klog(tk) - EW'(XW - 2);
                 ndone <= '0;
             end
             if (issue) begin

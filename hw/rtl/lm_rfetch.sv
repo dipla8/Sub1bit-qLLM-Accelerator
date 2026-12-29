@@ -1,11 +1,12 @@
 // O5 lm_rfetch: the lm_head's candidate rows (v4_lmhead c_* -> r_*). For each candidate index, one burst of 33 words
-// at BASE + idx * 33: [scale word: the row's bf16 scale in bits 15:0][32 words of int8 lanes]. Requests run ahead
+// at BASE + (idx >> LGS) * 33 (the channel holds every 2^LGS-th vocabulary row): [scale word: the row's bf16 scale in bits 15:0][32 words of int8 lanes]. Requests run ahead
 // of the returning rows (up to TD candidates in flight; their indices wait in a FIFO); data words go out with the
 // row's scale and index held on every word.
 module lm_rfetch #(
     parameter int AW   = 20,
     parameter int BASE = 0,
     parameter int IW   = 18,
+    parameter int LGS  = 0,
     parameter int TD   = 8
 ) (
     input  logic            clk,
@@ -30,13 +31,27 @@ module lm_rfetch #(
     logic [5:0]    wi;
     logic [$clog2(TD+1)-1:0] t_cnt;
 
-    assign rq_valid = c_valid && t_rdy;
-    assign c_ready  = rq_ready && t_rdy;
-    assign rq_addr  = AW'(BASE + 32'(c_idx) * 33);
+    // candidate -> address in 2 registered steps: c_idx comes out of the top-K list's K:1 mux, rq_* goes to a port mux
+    logic          c1v, adv;
+    logic [IW-1:0] c1i;
+    assign adv      = c1v && t_rdy && (!rq_valid || rq_ready);
+    assign c_ready  = !c1v || adv;
     assign rq_len   = 16'd33;
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            c1v      <= 1'b0;
+            rq_valid <= 1'b0;
+        end else begin
+            if (c_ready) c1v <= c_valid;
+            if (adv)           rq_valid <= 1'b1;
+            else if (rq_ready) rq_valid <= 1'b0;
+        end
+        if (c_ready) c1i <= c_idx;
+        if (adv) rq_addr <= AW'(BASE + (32'(c1i) >> LGS) * 33);
+    end
 
     sync_fifo #(.W(IW), .DEPTH(TD)) u_tag (
-        .clk, .rst_n, .s_valid(c_valid && c_ready), .s_ready(t_rdy), .s_data(c_idx),
+        .clk, .rst_n, .s_valid(adv), .s_ready(t_rdy), .s_data(c1i),
         .m_valid(t_v), .m_ready(rd_valid && rd_ready && wi == 6'd32), .m_data(r_idx), .count(t_cnt)
     );
 

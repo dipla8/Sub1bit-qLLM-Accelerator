@@ -11,7 +11,8 @@ module dl_tb #(
     parameter int BWN    = 1000,
     parameter int BWD    = 1000,
     parameter int LAT    = 40,
-    parameter int WPL    = 23936
+    parameter int WPL    = 23936,
+    parameter int OCN    = 0
 ) (
     input  logic              clk,
     input  logic              rst_n,
@@ -65,8 +66,8 @@ module dl_tb #(
         logic [15:0]   wq_l;
         logic [511:0]  wd_d;
         logic [31:0]   ws_cnt, wt_cnt;
-        weight_streamer #(.AW(AW), .BASE(0), .NWORDS(NL * WPL), .BURST(64), .FD(256)) u_ws (
-            .clk, .rst_n(rst_n && ws_en), .rq_valid(wq_v), .rq_ready(wq_r), .rq_addr(wq_a), .rq_len(wq_l),
+        weight_streamer #(.AW(AW), .BASE(0), .NWORDS(NL * WPL), .BURST(64), .FD(256), .OCN(OCN)) u_ws (
+            .clk, .rst_n(rst_n && ws_en), .oc_load(1'b1), .rq_valid(wq_v), .rq_ready(wq_r), .rq_addr(wq_a), .rq_len(wq_l),
             .rd_valid(wd_v), .rd_ready(wd_r), .rd_data(wd_d),
             .m_valid(w_v[c]), .m_ready(w_r[c]), .m_data(w_d[c*512 +: 512])
         );
@@ -87,7 +88,7 @@ module dl_tb #(
             if (!rst_n) wt_cnt <= '0;
             else if (w_r[c] && w_v[c]) wt_cnt <= wt_cnt + 32'd1;
         assign wtake[c*32 +: 32] = wt_cnt;
-        assign wfill[c*16 +: 16] = 16'(u_ws.fcnt);
+        assign wfill[c*16 +: 16] = 16'(u_ws.fcnt);      // DDR words only (without the on-chip ones)
     end
 
     always_ff @(posedge clk)

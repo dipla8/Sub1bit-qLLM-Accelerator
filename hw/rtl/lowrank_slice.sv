@@ -62,6 +62,7 @@ module lowrank_slice #(
     localparam int OWW  = (NWO > 1) ? $clog2(NWO) : 1;
     localparam int BW   = $clog2(NB + 1);
     localparam int IWB  = $clog2(2 * NB);
+    localparam int XBW  = $clog2(2 * NWX);
     localparam int CFW  = XWW + OWW + TW;                  // shape: {wxl, wol, rsl}
 
     initial begin
@@ -101,7 +102,6 @@ module lowrank_slice #(
     logic             wsel, rsel;      // half being written by stage a / read by the V rows
     logic             xloaded;
     logic [BW-1:0]    qb;
-    logic [PL*XW-1:0] xseg [2*NB];
     logic [SHW-1:0]   xsh  [2*NB];
     logic [CFW-1:0]   hcfg [2];        // shape of the vector in each half
     logic             ez_push, ez_rdy;
@@ -111,7 +111,6 @@ module lowrank_slice #(
 
     always_ff @(posedge clk)
         if (qa_valid && qa_ready) begin
-            xseg[IWB'(32'(wsel) * NB + 32'(qb))] <= qa_q;
             xsh[IWB'(32'(wsel) * NB + 32'(qb))]  <= qa_sh;
             if (qa_last) hcfg[wsel] <= cf_head;
         end
@@ -143,7 +142,11 @@ module lowrank_slice #(
     assign zf_ready = u_valid && u_ready && (wu == c_wol);
 
     for (genvar s = 0; s < SPW; s++) begin : xw
-        assign a_x[s*PL*XW +: PL*XW] = xseg[IWB'(32'(rsel) * NB + 32'(wv) * SPW + s)];
+        // bank s holds beats s, s + SPW, ...: one write and one read port each (distributed RAM)
+        logic [PL*XW-1:0] xseg [2*NWX];
+        always_ff @(posedge clk)
+            if (qa_valid && qa_ready && 32'(qb) % SPW == s) xseg[XBW'(32'(wsel) * NWX + 32'(qb) / SPW)] <= qa_q;
+        assign a_x[s*PL*XW +: PL*XW] = xseg[XBW'(32'(rsel) * NWX + 32'(wv))];
     end
     for (genvar g = 0; g < NG; g++) begin : xg
         assign a_sh[g*SHW +: SHW] = xsh[IWB'(32'(rsel) * NB + 32'(wv) * SPW + g * BPGT)];

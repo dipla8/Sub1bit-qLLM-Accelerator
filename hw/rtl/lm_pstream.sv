@@ -1,6 +1,8 @@
-// O5 lm_pstream: the lm_head's first-pass stream (v4_lmhead p_*): NV int4 rows from DDR, once per generated token.
+// O5 lm_pstream: the first-pass stream of one channel's lm_head rows (v4_lmhead p_*): NV int4 rows from DDR, once per
+// generated token.
 // DDR layout at BASE, groups of 64 rows: [scale word: row r's 8-bit scale a_r in byte r][64 rows x H/128 words]
-// (1 + 64 * 16 = 1025 words per group for H = 2048; the scale word costs 0.1% of the stream).
+// (1 + 64 * 16 = 1025 words per group for H = 2048; the scale word costs 0.1% of the stream). The last group holds
+// the remaining NV % 64 rows (Qwen3-1.7B: 37,984 rows per channel = 593 groups + 32 rows) and is that much shorter.
 // start (pulse) issues one burst per group; the words are parsed in order: the scale word is kept, data words go
 // out with their row's scale on p_a. rd_ready follows p_ready, so the DDR return path holds the stream back.
 module lm_pstream #(
@@ -27,20 +29,22 @@ module lm_pstream #(
 );
     localparam int RW = H / 128;                 // words per row
     localparam int GW = 1 + 64 * RW;             // words per group
-    localparam int NG = NV / 64;
+    localparam int NG = (NV + 63) / 64;
+    localparam int GWL = 1 + (NV - 64 * (NG - 1)) * RW;     // words of the last group
     localparam int GBW = $clog2(NG + 1);
 
-    initial assert (NV % 64 == 0 && GW < 65536) else $error("lm_pstream: NV must be a multiple of 64");
+    initial assert (GW < 65536) else $error("lm_pstream: group too long");
 
     logic [GBW-1:0] gq, gr;                      // groups requested / received
     logic [15:0]    wi;                          // word in the current group
+    logic           endw;                        // it is the group's last
     logic [511:0]   sc;
     logic [5:0]     row;
 
     assign busy     = gq != GBW'(NG) || gr != GBW'(NG);
     assign rq_valid = gq != GBW'(NG);
-    assign rq_addr  = AW'(BASE + 32'(gq) * GW);
-    assign rq_len   = 16'(GW);
+    assign rq_len   = (gq == GBW'(NG - 1)) ? 16'(GWL) : 16'(GW);
+    assign endw     = wi == ((gr == GBW'(NG - 1)) ? 16'(GWL - 1) : 16'(GW - 1));
     assign row      = 6'((32'(wi) - 1) / RW);
     assign p_valid  = rd_valid && wi != '0 && gr != GBW'(NG);
     assign rd_ready = (wi == '0) || p_ready;
@@ -57,11 +61,15 @@ module lm_pstream #(
                 gq <= '0;
                 gr <= '0;
                 wi <= '0;
+                rq_addr <= AW'(BASE);
             end else begin
-                if (rq_valid && rq_ready) gq <= gq + GBW'(1);
+                if (rq_valid && rq_ready) begin
+                    gq      <= gq + GBW'(1);
+                    rq_addr <= rq_addr + AW'(GW);
+                end
                 if (rd_valid && rd_ready && gr != GBW'(NG)) begin
                     if (wi == '0) sc <= rd_data;
-                    if (wi == 16'(GW - 1)) begin
+                    if (endw) begin
                         wi <= '0;
                         gr <= gr + GBW'(1);
                     end else begin

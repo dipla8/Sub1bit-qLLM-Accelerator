@@ -5,12 +5,14 @@ module mem_tb #(
     parameter int LAT    = 40,
     parameter int BWN    = 755,
     parameter int BWD    = 1000,
-    parameter int NWORDS = 1000
+    parameter int NWORDS = 1000,
+    parameter int OCN    = 0
 ) (
     input  logic            clk,
     input  logic            rst_n,
     input  logic            ld,
     input  logic            ws_en,
+    input  logic            ws_load,
     input  logic            rq0_valid, rq1_valid,
     output logic            rq0_ready, rq1_ready,
     input  logic [AW-1:0]   rq0_addr, rq1_addr,
@@ -45,8 +47,8 @@ module mem_tb #(
         .wr_valid, .wr_ready, .wr_addr, .wr_data, .wr_strb, .st_rd, .st_wr, .st_starved, .st_idle
     );
 
-    weight_streamer #(.AW(AW), .BASE(0), .NWORDS(NWORDS), .BURST(64), .FD(256)) u_ws (
-        .clk, .rst_n(rst_n && ws_en), .rq_valid(wq_v), .rq_ready(wq_r), .rq_addr(wq_a), .rq_len(wq_l),
+    weight_streamer #(.AW(AW), .BASE(0), .NWORDS(NWORDS), .BURST(64), .FD(256), .OCN(OCN)) u_ws (
+        .clk, .rst_n(rst_n && ws_en), .oc_load(ws_load), .rq_valid(wq_v), .rq_ready(wq_r), .rq_addr(wq_a), .rq_len(wq_l),
         .rd_valid(wd_v), .rd_ready(wd_r), .rd_data(wd_d), .m_valid, .m_ready, .m_data
     );
 endmodule

@@ -14,13 +14,15 @@
 //   update one V word per cycle. Running maxima ml (of c) and ma (of c + Ev) are integers, so rescaling is a shift:
 //          l = (l >> (ml' - ml)) + (e >> (ml' - c));  wv = (e * Mv) >> (ma' - c - Ev);
 //          acc[block] = (acc[block] >> (ma' - ma)) + wv * v      (WLV lanes per head per cycle)
-//          The max update sits one stage ahead of the accumulators, so the multiply is outside the acc loop.
+//          The max update sits ahead of the accumulators, so the multiply is outside the acc loop. The acc loop itself
+//          (shift, then add) takes 2 cycles: a block of lanes returns every NWV = 2 cycles at the earliest, and for
+//          NWV = 1 the update issues every second cycle, which is still the rate of the KV stream (NWT = 2).
 //   final  R = floor(2^(LW+16) / l normalized) (restoring divider, 18 cycles per head, heads in parallel);
 //          o = acc * R * 2^(ma - ml - bitlen(l) - 16) -> bf16 (RNE; flush to zero / saturate outside the normal range)
 // V words wait in a FIFO for their token's score, because the score path is longer than the K-to-V distance.
 //
 // Throughput: the KV stream is accepted at 1 word per cycle (NWK + NWV words per token).
-// Latency: the first output beat is on m_* 39 cycles (KW = 8; 40 for KW = 4) after the final KV word is accepted (asserted by
+// Latency: the first output beat is on m_* 54 cycles (KW = 8; 55 for KW = 4) after the final KV word is accepted (asserted by
 // tb/attn_head), then G*HD/PL beats at 1 per cycle. One query at a time: the next query's q is quantized while the
 // current one runs and loads once its last output beat has issued.
 module attn_head #(
@@ -36,9 +38,9 @@ module attn_head #(
     parameter int CM   = 66856,               // round(log2(e) / sqrt(HD) * 2^CMSH)
     parameter int CMSH = 19,
     parameter int EW   = 12,
-    parameter int SD   = 8,                   // score FIFO depth (tokens)
-    parameter int VD   = 16,                  // V FIFO depth (words)
-    parameter int FD   = 8                    // output FIFO depth (beats)
+    parameter int SD   = 16,                  // score FIFO depth (tokens)
+    parameter int VD   = 32,                  // V FIFO depth (words)
+    parameter int FD   = 16                   // output FIFO depth (beats)
 ) (
     input  logic               clk,
     input  logic               rst_n,
@@ -71,10 +73,8 @@ module attn_head #(
     localparam int CW   = TW - F + 2;         // c and c + Ev
     localparam int EBW  = PB + 1;             // e in (2^(PB-1), 2^PB]
     localparam int WVW  = PB + 8;             // wv <= e * Mv < 2^(PB+8)
-    localparam int PRW  = WVW + 1 + VW;
     localparam int ACCW = 40 + VW;            // |acc| < 2^(38+VW) for T <= 2^15
     localparam int RW   = 18;
-    localparam int YW   = ACCW + RW + 1;
     localparam int OEW  = CW + 3;
     localparam int SAW  = 7;                  // clamped shift amounts
     localparam int WCW  = $clog2(NWT);
@@ -114,11 +114,10 @@ module attn_head #(
     logic [QHW-1:0]       qh;
     logic [QSW-1:0]       qs;
     for (genvar g = 0; g < G; g++) begin : qbw
-        always_ff @(posedge clk)
-            if (qv && qr && qh == QHW'(g)) begin
-                qbuf[g][32'(qs) * PL * 16 +: PL * 16] <= qq;
-                eq[g] <= qez;
-            end
+        always_ff @(posedge clk) if (qv && qr && qh == QHW'(g)) eq[g] <= qez;
+        for (genvar b = 0; b < NQB; b++) begin : bt
+            always_ff @(posedge clk) if (qv && qr && qh == QHW'(g) && qs == QSW'(b)) qbuf[g][b*PL*16 +: PL*16] <= qq;
+        end
     end
 
     // ================================================================ KV input
@@ -132,13 +131,18 @@ module attn_head #(
 
     // ================================================================ score path
     // K1: the word and the matching q lanes
-    int                kseg;
+    // (The lane selects of this module are muxes over constant slices: an indexed part-select of the whole vector makes
+    // Vivado build a barrel shifter first, which takes more memory than a small machine has.)
+    localparam int KSW = (NWK > 1) ? $clog2(NWK) : 1;
     logic [511:0]      kd1;
     logic [WLK*16-1:0] kq1 [G];
-    always_comb kseg = isk ? int'(wc) : 0;
-    always_ff @(posedge clk) begin
-        kd1 <= s_data;
-        for (int g = 0; g < G; g++) kq1[g] <= qbuf[g][kseg * WLK * 16 +: WLK * 16];
+    always_ff @(posedge clk) kd1 <= s_data;
+    for (genvar g = 0; g < G; g++) begin : kqs
+        logic [WLK*16-1:0] opt [1 << KSW];
+        for (genvar k = 0; k < (1 << KSW); k++) begin : op
+            assign opt[k] = qbuf[g][(k % NWK) * WLK * 16 +: WLK * 16];
+        end
+        always_ff @(posedge clk) kq1[g] <= opt[KSW'(wc)];      // only used for K words, wc < NWK
     end
 
     // K2: WLK products per head, then the adder tree
@@ -187,48 +191,63 @@ module attn_head #(
         kek3 <= expo(ksc[KDL-1][14:7]);
     end
 
-    // K4: X = P * Mk * CM, shift = eq + Ek + F - CMSH
-    logic                  k4v;
-    logic signed [XB-1:0]  kx4  [G];
-    logic signed [SHW-1:0] ksh4 [G];
+    // K4: X = P * Mk * CM, shift = eq + Ek + F - CMSH. P = Ph 2^17 + Pl: two DSPs per head with their M and P registers,
+    // then one addition
+    localparam int PHW = PWD - 17;
+    logic                           k4av, k4bv, k4v;
+    logic signed [PHW+MCW:0]        k4ha [G], k4hb [G];
+    logic [17+MCW-1:0]              k4la [G], k4lb [G];
+    logic signed [XB-1:0]           kx4  [G];
+    logic signed [SHW-1:0]          k4sa [G], k4sb [G], ksh4 [G];
     always_ff @(posedge clk) begin
-        k4v <= rst_n && k3v;
+        {k4av, k4bv, k4v} <= rst_n ? {k3v, k4av, k4bv} : '0;
         for (int g = 0; g < G; g++) begin
-            kx4[g]  <= XB'(kacc[g]) * XB'($signed({1'b0, kmc3}));
-            ksh4[g] <= SHW'(kek3) + SHW'(eq[g]) + SHW'(F - CMSH);
+            k4ha[g] <= (PHW + MCW + 1)'($signed(kacc[g][PWD-1:17])) * (PHW + MCW + 1)'($signed({1'b0, kmc3}));
+            k4la[g] <= (17 + MCW)'(kacc[g][16:0]) * (17 + MCW)'(kmc3);
+            k4hb[g] <= k4ha[g];
+            k4lb[g] <= k4la[g];
+            kx4[g]  <= $signed({k4hb[g][PHW+MCW-1:0], 17'd0}) + $signed(XB'(k4lb[g]));
+            k4sa[g] <= SHW'(kek3) + SHW'(eq[g]) + SHW'(F - CMSH);
+            k4sb[g] <= k4sa[g];
+            ksh4[g] <= k4sb[g];
         end
     end
 
-    // K5: T = RNE(X * 2^sh), clamped to TW bits
-    function automatic logic signed [TW-1:0] to_t(input logic signed [XB-1:0] x, input logic signed [SHW-1:0] sh);
-        logic [XB-1:0]    mag, fl, low;
-        logic [XB+TW-1:0] m;
-        logic             up;
-        int               s;
-        mag = x[XB-1] ? XB'(-x) : XB'(x);
-        if (sh > 0) begin
-            s = (sh > SHW'(TW)) ? TW : int'(sh);              // mag >= 1 shifted by TW saturates anyway
-            m = (XB + TW)'(mag) << s;
-        end else begin
-            s = (-int'(sh) > XB) ? XB : -int'(sh);            // |x| < 2^(XB-1): a shift by XB rounds to 0
-            if (s == 0) begin
-                m = (XB + TW)'(mag);
-            end else begin
-                fl  = mag >> s;
-                low = mag & ((XB'(1) << (s - 1)) - XB'(1));
-                up  = mag[s-1] && (low != '0 || fl[0]);
-                m   = (XB + TW)'(fl) + (XB + TW)'(up);
-            end
-        end
-        if (x[XB-1]) return (m >= (XB + TW)'(1) << (TW - 1)) ? {1'b1, {(TW-1){1'b0}}} : TW'(-m);
-        else         return (m >= (XB + TW)'(1) << (TW - 1)) ? {1'b0, {(TW-1){1'b1}}} : TW'(m);
-    endfunction
-
-    logic                 k5v;
+    // K5: T = RNE(X * 2^sh), clamped to TW bits.  a: |X|, shift amounts   b: both shifts   c: integer part, round-up,
+    // overflow   d: +-(m + up) with one adder (-(m + up) = ~m + !up), clamp
+    logic                 k5av, k5bv, k5cv, k5v;
     logic signed [TW-1:0] kt5 [G];
-    always_ff @(posedge clk) begin
-        k5v <= rst_n && k4v;
-        for (int g = 0; g < G; g++) kt5[g] <= to_t(kx4[g], ksh4[g]);
+    always_ff @(posedge clk) {k5av, k5bv, k5cv, k5v} <= rst_n ? {k4v, k5av, k5bv, k5cv} : '0;
+    for (genvar g = 0; g < G; g++) begin : k5
+        logic [XB-1:0]    maga;
+        logic             sga, sgb, sgc, lfa, lfb, upc, ovc;
+        logic [5:0]       sla;
+        logic [6:0]       sra;
+        logic [XB+TW-1:0] lb, mb;
+        logic [2*XB-1:0]  rb;                                      // {integer, fraction}
+        logic [TW-2:0]    mc;
+        logic [TW-1:0]    td;
+        logic             cin;
+        assign cin = sgc ^ upc;
+        assign mb = lfb ? lb : (XB + TW)'(rb[2*XB-1:XB]);
+        assign td = {1'b0, mc} ^ {TW{sgc}};
+        always_ff @(posedge clk) begin
+            maga <= kx4[g][XB-1] ? XB'(-kx4[g]) : XB'(kx4[g]);
+            sga  <= kx4[g][XB-1];
+            lfa  <= ksh4[g] > 0;
+            sla  <= (ksh4[g] > SHW'(TW)) ? 6'(TW) : 6'(ksh4[g]);     // |X| >= 1 shifted by TW saturates anyway
+            sra  <= (-ksh4[g] > SHW'(XB)) ? 7'(XB) : 7'(-ksh4[g]);   // |X| < 2^(XB-1): a shift by XB rounds to 0
+            lb   <= (XB + TW)'(maga) << sla;
+            rb   <= {maga, XB'(0)} >> sra;
+            sgb  <= sga;
+            lfb  <= lfa;
+            mc   <= mb[TW-2:0];
+            ovc  <= mb[XB+TW-1:TW-1] != '0;
+            upc  <= !lfb && rb[XB-1] && (rb[XB-2:0] != '0 || rb[XB]);
+            sgc  <= sgb;
+            if (ovc || (upc && mc == '1)) kt5[g] <= {sgc, {(TW-1){!sgc}}};
+            else                          kt5[g] <= td + TW'(cin);
+        end
     end
 
     // K6: c = ceil(T / 2^F), f = c * 2^F - T
@@ -238,12 +257,8 @@ module attn_head #(
     always_ff @(posedge clk) begin
         k6v <= rst_n && k5v;
         for (int g = 0; g < G; g++) begin
-            logic [F-1:0]       f;
-            logic signed [TW:0] tf;
-            f  = F'(-kt5[g]);
-            tf = (TW + 1)'(kt5[g]) + $signed({{(TW + 1 - F){1'b0}}, f});
-            kf6[g] <= f;
-            kc6[g] <= CW'(tf >>> F);
+            kf6[g] <= F'(-kt5[g]);
+            kc6[g] <= CW'(kt5[g] >>> F) + CW'(kt5[g][F-1:0] != '0);
         end
     end
 
@@ -287,8 +302,8 @@ module attn_head #(
     typedef enum logic [1:0] {RUN, DIV, OUT} st_t;
     st_t            st;
     logic [VBW-1:0] vb;
-    logic           fire, tfirst;
-    assign fire   = vf_valid && (vb != '0 || sf_valid) && st == RUN;
+    logic           fire, tfirst, u0v;
+    assign fire   = vf_valid && (vb != '0 || sf_valid) && st == RUN && !(NWV == 1 && u0v);
     assign vf_pop = fire;
     assign sf_pop = fire && vb == '0;
 
@@ -296,97 +311,88 @@ module attn_head #(
         return (d > $signed(CW'(lim))) ? lim : SAW'(d);
     endfunction
 
-    // U1: running maxima (once per token, at its first V word) and the token's shift amounts
-    logic signed [CW-1:0] ml [G], ma [G];
-    logic [SAW-1:0]       u1_sl [G], u1_swl [G], u1_sa [G], u1_swa [G];
-    logic [EBW-1:0]       u1_e [G];
-    logic [7:0]           u1_mv;
-    logic                 u1v, u1_new, u1_first, u1_last;
-    logic [VBW-1:0]       u1_vb;
-    logic [511:0]         u1_d;
+    // The V word and its flags, one register per stage: U0 U1a U1b U2a U2b U3a U3b
+    localparam int US = 7;
+    logic [US-1:0]        uv, unew, ufirst, ulast;
+    logic [VBW-1:0]       uvb [US];
+    logic [511:0]         ud  [5];
+    assign u0v = uv[0];
     always_ff @(posedge clk) begin
-        u1v <= rst_n && fire;
-        u1_new <= fire && vb == '0;
-        u1_first <= tfirst;
-        u1_last <= vf_last;
-        u1_vb <= vb;
-        u1_d <= vf_d;
-        if (fire && vb == '0) begin
-            u1_mv <= vf_mv;
-            for (int g = 0; g < G; g++) begin
-                logic signed [CW-1:0] cj, ca, nml, nma;
-                cj  = $signed(sf_out[g*SFW + EBW +: CW]);
-                ca  = cj + CW'(vf_ev);
-                nml = (tfirst || cj > ml[g]) ? cj : ml[g];
-                nma = (tfirst || ca > ma[g]) ? ca : ma[g];
-                u1_sl[g]  <= tfirst ? '0 : clampsh(nml - ml[g], SAW'(LW));
-                u1_swl[g] <= clampsh(nml - cj, SAW'(EBW));
-                u1_sa[g]  <= tfirst ? '0 : clampsh(nma - ma[g], SAW'(ACCW - 1));
-                u1_swa[g] <= clampsh(nma - ca, SAW'(WVW));
-                u1_e[g]   <= sf_out[g*SFW +: EBW];
+        uv     <= rst_n ? {uv[US-2:0], fire} : '0;
+        unew   <= {unew[US-2:0], fire && vb == '0};
+        ufirst <= {ufirst[US-2:0], tfirst};
+        ulast  <= {ulast[US-2:0], vf_last};
+        uvb[0] <= vb;
+        ud[0]  <= vf_d;
+        for (int k = 1; k < US; k++) uvb[k] <= uvb[k-1];
+        for (int k = 1; k < 5; k++) ud[k] <= ud[k-1];
+    end
+    wire unused_u = &{1'b0, unew[US-1:4], ufirst[US-1:6]};
+
+    // The token's values, once per token (at its first V word)
+    //   U0  c, c + Ev      U1a running maxima      U1b shift amounts      U2a e >> .., e * Mv      U2b denominator, wv
+    logic signed [CW-1:0] ml [G], ma [G];
+    logic [7:0]           u0_mv, u1a_mv, u1b_mv;
+    logic [LW-1:0]        l [G];
+    logic [WVW-1:0]       wvr [G];
+    logic [SAW-1:0]       u2b_sa [G], u3a_sa [G];
+    always_ff @(posedge clk) begin
+        u0_mv  <= vf_mv;
+        u1a_mv <= u0_mv;
+        u1b_mv <= u1a_mv;
+    end
+    for (genvar g = 0; g < G; g++) begin : tk
+        logic signed [CW-1:0] cj0, ca0, nml, nma, nl1, na1, ol1, oa1, cj1, ca1;
+        logic [EBW-1:0]       e0, e1a, e1b, es2;
+        logic [WVW:0]         wm2;
+        logic [SAW-1:0]       sl1, swl1, sa1, swa1, sl2, sa2, swa2;
+        assign nml = (ufirst[0] || cj0 > ml[g]) ? cj0 : ml[g];
+        assign nma = (ufirst[0] || ca0 > ma[g]) ? ca0 : ma[g];
+        always_ff @(posedge clk) begin
+            cj0 <= $signed(sf_out[g*SFW + EBW +: CW]);
+            ca0 <= $signed(sf_out[g*SFW + EBW +: CW]) + CW'(vf_ev);
+            e0  <= sf_out[g*SFW +: EBW];
+            if (uv[0] && unew[0]) begin
                 ml[g] <= nml;
                 ma[g] <= nma;
             end
-        end
-    end
-
-    // U2: denominator; the token's weight wv
-    logic [LW-1:0]  l [G];
-    logic [WVW-1:0] wvr [G];
-    logic [SAW-1:0] u2_sa [G];
-    logic           u2v, u2_first, u2_last;
-    logic [VBW-1:0] u2_vb;
-    logic [511:0]   u2_d;
-    always_ff @(posedge clk) begin
-        u2v <= rst_n && u1v;
-        u2_first <= u1_first;
-        u2_last <= u1_last;
-        u2_vb <= u1_vb;
-        u2_d <= u1_d;
-        for (int g = 0; g < G; g++) begin
-            u2_sa[g] <= u1_sa[g];
-            if (u1v && u1_new) begin
-                l[g]   <= (u1_first ? '0 : (l[g] >> u1_sl[g])) + (LW'(u1_e[g]) >> u1_swl[g]);
-                wvr[g] <= (WVW'(u1_e[g]) * WVW'(u1_mv)) >> u1_swa[g];
+            {nl1, na1, ol1, oa1} <= {nml, nma, ml[g], ma[g]};
+            {cj1, ca1, e1a}      <= {cj0, ca0, e0};
+            sl1  <= ufirst[1] ? '0 : clampsh(nl1 - ol1, SAW'(LW));
+            swl1 <= clampsh(nl1 - cj1, SAW'(EBW));
+            sa1  <= ufirst[1] ? '0 : clampsh(na1 - oa1, SAW'(ACCW - 1));
+            swa1 <= clampsh(na1 - ca1, SAW'(WVW));
+            e1b  <= e1a;
+            es2  <= e1b >> swl1;
+            wm2  <= (WVW + 1)'(e1b) * (WVW + 1)'(u1b_mv);
+            sl2  <= sl1;
+            sa2  <= sa1;
+            swa2 <= swa1;
+            if (uv[3] && unew[3]) begin
+                l[g]      <= (ufirst[3] ? '0 : (l[g] >> sl2)) + LW'(es2);
+                wvr[g]    <= WVW'(wm2 >> swa2);
+                u2b_sa[g] <= sa2;
             end
+            u3a_sa[g] <= u2b_sa[g];
         end
     end
 
-    // U3: wv * v for the word's WLV lanes
-    logic signed [PRW-1:0] pr [G][WLV];
-    logic [SAW-1:0]        u3_sa [G];
-    logic               u3v, u3_first, u3_last;
-    logic [VBW-1:0]     u3_vb;
-    always_ff @(posedge clk) begin
-        u3v <= rst_n && u2v;
-        u3_first <= u2_first;
-        u3_last <= u2_last;
-        u3_vb <= u2_vb;
-        for (int g = 0; g < G; g++) u3_sa[g] <= u2_sa[g];
-    end
+    // U3a, U3b: wv * v, then acc[block] = (acc[block] >> sa) + wv * v, per lane (attn_vlane)
+    logic signed [ACCW-1:0] acc [G][HD];
     for (genvar g = 0; g < G; g++) begin : pg
         for (genvar i = 0; i < WLV; i++) begin : pl
-            always_ff @(posedge clk) pr[g][i] <= PRW'($signed({1'b0, wvr[g]})) * PRW'($signed(u2_d[i*VW +: VW]));
-        end
-    end
-
-    // U4: acc[block] = (acc[block] >> sa) + wv * v
-    logic signed [ACCW-1:0] acc [G][HD];
-    logic signed [ACCW-1:0] nxt [G][WLV];
-    always_comb
-        for (int g = 0; g < G; g++)
-            for (int i = 0; i < WLV; i++) begin
-                logic signed [ACCW-1:0] cur;
-                cur = acc[g][32'(u3_vb) * WLV + i] >>> u3_sa[g];      // own statement: '0 in a ?: would make the
-                nxt[g][i] = (u3_first ? '0 : cur) + ACCW'(pr[g][i]);   // shift unsigned (logical)
+            logic [NWV*ACCW-1:0] al;
+            attn_vlane #(.NWV(NWV), .VBW(VBW), .VW(VW), .WVW(WVW), .ACCW(ACCW), .SAW(SAW)) u_v (
+                .clk, .wv(wvr[g]), .v(ud[4][i*VW +: VW]), .sa(u3a_sa[g]), .first(ufirst[5]), .rblk(uvb[5]),
+                .we(uv[6]), .wblk(uvb[6]), .acc(al)
+            );
+            for (genvar b = 0; b < NWV; b++) begin : bk
+                assign acc[g][b * WLV + i] = al[b*ACCW +: ACCW];
             end
-    for (genvar g = 0; g < G; g++) begin : ag
-        for (genvar i = 0; i < HD; i++) begin : al
-            always_ff @(posedge clk)
-                if (u3v && u3_vb == VBW'(i / WLV)) acc[g][i] <= nxt[g][i % WLV];
         end
     end
-
+    logic uend;                                            // the last V word reaches the accumulators
+    assign uend = uv[6] && ulast[6];
     // ================================================================ final: reciprocal, output conversion
     function automatic int bitlen_l(input logic [LW-1:0] v);
         int n = 0;
@@ -404,83 +410,60 @@ module attn_head #(
     logic [QSW-1:0]        osg;
     logic                  issue;
     logic [FCW-1:0]        fcnt, oinf;
-    logic [2:0]            opv;
+    logic [8:0]            opv;                         // valid per output stage
     assign issue = st == OUT && (fcnt + oinf) < FCW'(FD);
 
-    always_ff @(posedge clk)
-        for (int g = 0; g < G; g++)
-            if (st == RUN && u3v && u3_last) begin
-                int b;
-                b = bitlen_l(l[g]);
-                dn[g]  <= l[g] << (LW - b);
+    // l is final 3 stages before the accumulators: its bit length, the normalized divisor and the exponent are ready
+    // when the division starts
+    for (genvar g = 0; g < G; g++) begin : dv
+        logic [5:0]            bl;
+        logic [LW-1:0]         dnp;
+        logic signed [OEW-1:0] eop;
+        logic [LW+1:0]         r2, df;
+        assign r2 = {rem[g], 1'b0};
+        assign df = r2 - (LW + 2)'(dn[g]);
+        always_ff @(posedge clk) begin
+            bl  <= 6'(bitlen_l(l[g]));
+            dnp <= l[g] << (6'(LW) - bl);
+            eop <= OEW'(ma[g]) - OEW'(ml[g]) - OEW'($signed({1'b0, bl})) - OEW'(16);
+            if (st == RUN) begin
+                if (uend) begin
+                    dn[g] <= dnp;
+                    eo[g] <= eop;
+                end
                 rem[g] <= (LW + 1)'(1) << (LW - 2);
                 rcp[g] <= '0;
-                eo[g]  <= OEW'(ma[g]) - OEW'(ml[g]) - OEW'(b) - OEW'(16);
             end else if (st == DIV) begin
-                logic [LW:0] r2;
-                r2 = rem[g] << 1;
-                if (r2 >= (LW + 1)'(dn[g])) begin
-                    rem[g] <= r2 - (LW + 1)'(dn[g]);
-                    rcp[g] <= {rcp[g][RW-2:0], 1'b1};
-                end else begin
-                    rem[g] <= r2;
-                    rcp[g] <= {rcp[g][RW-2:0], 1'b0};
-                end
+                rem[g] <= df[LW+1] ? r2[LW:0] : df[LW:0];
+                rcp[g] <= {rcp[g][RW-2:0], !df[LW+1]};
             end
+        end
+    end
 
-    // O1: Y = acc * R for PL lanes | O2: sign, magnitude, bit length | O3: RNE to 8 bits, exponent, flush/saturate
-    function automatic int bitlen_y(input logic [YW-2:0] v);
-        int n = 0;
-        for (int i = 0; i < YW - 1; i++) if (v[i]) n = i + 1;
-        return n;
-    endfunction
-
-    logic signed [OEW-1:0] oe1, oe2;
-    logic [PL*16-1:0]      o3;
+    // O1: lane select, R - 1 | O2, O3: acc * R = acc * (R - 1) + acc in two DSPs per lane (R - 1 has 17 bits; acc = Ah 2^26 + Al)
+    // O4: Y | O5: sign, magnitude | O6: bit length | O7: leading one to the top | O8: 8 bits + RNE decision | O9: exponent,
+    // flush / saturate
+    logic signed [OEW-1:0] oe [1:7];
+    logic [16:0]           rm1;
+    logic [PL*16-1:0]      o9;
     always_ff @(posedge clk) begin
-        if (issue) oe1 <= eo[oh];
-        oe2 <= oe1;
+        rm1   <= 17'(rcp[oh] - RW'(1));
+        oe[1] <= eo[oh];
+        for (int k = 2; k <= 7; k++) oe[k] <= oe[k-1];
     end
     for (genvar i = 0; i < PL; i++) begin : olane
-        logic signed [YW-1:0] y1;
-        logic [YW-2:0]        m2;
-        logic                 s2;
-        logic [6:0]           n2;
-        logic [15:0]          b3;
-        always_ff @(posedge clk) begin
-            if (issue) y1 <= YW'(acc[oh][32'(osg) * PL + i]) * YW'($signed({1'b0, rcp[oh]}));
-            s2 <= y1[YW-1];
-            m2 <= y1[YW-1] ? (YW - 1)'(-y1) : (YW - 1)'(y1);
-            n2 <= 7'(bitlen_y(y1[YW-1] ? (YW - 1)'(-y1) : (YW - 1)'(y1)));
+        logic signed [ACCW-1:0]   a1;
+        logic signed [ACCW-1:0]   opt [1 << (OHW + QSW)];
+        for (genvar b = 0; b < (1 << (OHW + QSW)); b++) begin : op
+            assign opt[b] = acc[(b >> QSW) % G][(b % (1 << QSW)) % NQB * PL + i];
         end
-        always_ff @(posedge clk) begin
-            int                    sh;
-            logic [8:0]            m;
-            logic [YW-2:0]         low;
-            logic                  up, carry;
-            logic signed [OEW+1:0] ef;
-            sh = int'(n2) - 8;
-            if (sh <= 0) begin
-                m = 9'(m2 << (-sh));
-            end else begin
-                m   = 9'(m2 >> sh);
-                low = m2 & (((YW - 1)'(1) << (sh - 1)) - (YW - 1)'(1));
-                up  = m2[sh-1] && (low != '0 || m[0]);
-                m   = m + 9'(up);
-            end
-            carry = m[8];
-            if (carry) m = m >> 1;
-            ef = (OEW + 2)'(sh) + (OEW + 2)'(carry) + (OEW + 2)'(oe2) + (OEW + 2)'(134);
-            if (m2 == '0 || ef <= 0) b3 <= 16'h0000;
-            else if (ef >= 255)      b3 <= {s2, 15'h7F7F};
-            else                     b3 <= {s2, ef[7:0], m[6:0]};
-        end
-        assign o3[i*16 +: 16] = b3;
+        always_ff @(posedge clk) a1 <= opt[{oh, osg}];
+        attn_olane #(.ACCW(ACCW), .OEW(OEW)) u_o (.clk, .a1, .rm1, .e7(oe[7]), .y9(o9[i*16 +: 16]));
     end
 
     logic fifo_rdy;
     sync_fifo #(.W(PL * 16), .DEPTH(FD)) u_of (
-        .clk, .rst_n, .s_valid(opv[2]), .s_ready(fifo_rdy), .s_data(o3),
+        .clk, .rst_n, .s_valid(opv[8]), .s_ready(fifo_rdy), .s_data(o9),
         .m_valid, .m_ready, .m_data(m_o), .count(fcnt)
     );
 
@@ -519,10 +502,10 @@ module attn_head #(
                 vb <= (vb == VBW'(NWV - 1)) ? '0 : vb + VBW'(1);
                 if (vb == VBW'(NWV - 1)) tfirst <= 1'b0;
             end
-            opv  <= {opv[1:0], issue};
-            oinf <= oinf + FCW'(issue) - FCW'(opv[2]);
+            opv  <= {opv[7:0], issue};
+            oinf <= oinf + FCW'(issue) - FCW'(opv[8]);
             case (st)
-                RUN: if (u3v && u3_last) begin
+                RUN: if (uend) begin
                     st   <= DIV;
                     dcnt <= '0;
                 end
@@ -548,9 +531,107 @@ module attn_head #(
                 end
                 default: st <= RUN;
             endcase
-            if (opv[2] && !fifo_rdy) $error("attn_head: output FIFO overflow");
+            if (opv[8] && !fifo_rdy) $error("attn_head: output FIFO overflow");
             if (k7v && !sf_rdy) $error("attn_head: score FIFO overflow");
         end
     end
     wire unused_attn = &{1'b0, unused_sh, unused_sfc, unused_vfc, s_scale[15]};
 endmodule
+
+// One V lane of attn_head: the accumulators of its NWV blocks, acc[b] = (acc[b] >> sa) + wv * v.
+//   cycle 0: wv, v   1: sa, first, rblk   2: we, wblk   acc changes after cycle 2
+// The loop (shift, then add) takes 2 cycles: a block must not return in the next cycle.
+/* verilator lint_off DECLFILENAME */
+module attn_vlane #(
+    parameter int NWV  = 2,
+    parameter int VBW  = 1,
+    parameter int VW   = 8,
+    parameter int WVW  = 24,
+    parameter int ACCW = 48,
+    parameter int SAW  = 7
+) (
+    input  logic                clk,
+    input  logic [WVW-1:0]      wv,
+    input  logic [VW-1:0]       v,
+    input  logic [SAW-1:0]      sa,
+    input  logic                first,
+    input  logic [VBW-1:0]      rblk,
+    input  logic                we,
+    input  logic [VBW-1:0]      wblk,
+    output logic [NWV*ACCW-1:0] acc
+);
+    localparam int PRW = WVW + 1 + VW;
+    logic signed [PRW-1:0]  pr1, pr;                              // the DSP's M and P registers
+    logic signed [ACCW-1:0] opt [1 << VBW];
+    logic signed [ACCW-1:0] old, cur, ash, nxt;
+    for (genvar b = 0; b < (1 << VBW); b++) begin : op
+        assign opt[b] = acc[(b % NWV)*ACCW +: ACCW];
+    end
+    assign old = opt[rblk];
+    assign cur = old >>> sa;                                      // own statement: '0 in a ?: would make the shift
+    assign nxt = ash + ACCW'(pr);                                 // unsigned (logical)
+    always_ff @(posedge clk) begin
+        pr1 <= PRW'($signed({1'b0, wv})) * PRW'($signed(v));
+        pr  <= pr1;
+        ash <= first ? '0 : cur;
+    end
+    for (genvar b = 0; b < NWV; b++) begin : wr
+        always_ff @(posedge clk) if (we && wblk == VBW'(b)) acc[b*ACCW +: ACCW] <= nxt;
+    end
+endmodule
+
+// One output lane of attn_head: y = bf16(a * (rm1 + 1) * 2^e), 8 registers (stages O2 .. O9). e7: the exponent, 6 cycles
+// after a1 and rm1.
+module attn_olane #(
+    parameter int ACCW = 48,
+    parameter int OEW  = 27
+) (
+    input  logic                   clk,
+    input  logic signed [ACCW-1:0] a1,
+    input  logic [16:0]            rm1,
+    input  logic signed [OEW-1:0]  e7,
+    output logic [15:0]            y9
+);
+    localparam int YW  = ACCW + 19;
+    localparam int AHW = ACCW - 26;
+    function automatic logic [6:0] bitlen_y(input logic [YW-2:0] v);
+        logic [6:0] n = '0;
+        for (int b = 0; b < YW - 1; b++) if (v[b]) n = 7'(b + 1);
+        return n;
+    endfunction
+    logic signed [ACCW-1:0]   a2;
+    logic signed [AHW+17:0]   mh, ph;
+    logic [42:0]              ml2, pl3;
+    logic signed [YW-1:0]     y4;
+    logic [YW-2:0]            m5, m6, nr7;
+    logic [6:0]               n6, n7;
+    logic                     s5, s6, s7, s8, z8, up8;
+    logic [7:0]               f8;
+    logic signed [OEW+1:0]    e8, ef;
+    assign ef = e8 + (OEW + 2)'(up8 && f8 == 8'hFF);
+    always_ff @(posedge clk) begin
+        mh  <= (AHW + 18)'($signed(a1[ACCW-1:26])) * (AHW + 18)'($signed({1'b0, rm1}));
+        ml2 <= 43'(a1[25:0]) * 43'(rm1);
+        a2  <= a1;
+        ph  <= mh + (AHW + 18)'($signed(a2[ACCW-1:26]));
+        pl3 <= ml2 + 43'(a2[25:0]);
+        y4  <= YW'($signed({ph, 26'd0})) + $signed(YW'(pl3));
+        s5  <= y4[YW-1];
+        m5  <= y4[YW-1] ? (YW - 1)'(-y4) : (YW - 1)'(y4);
+        s6  <= s5;
+        m6  <= m5;
+        n6  <= bitlen_y(m5);
+        s7  <= s6;
+        n7  <= n6;
+        nr7 <= m6 << (7'(YW - 1) - n6);
+        s8  <= s7;
+        z8  <= n7 == '0;
+        f8  <= nr7[YW-2 -: 8];
+        up8 <= nr7[YW-10] && (nr7[YW-9] || nr7[YW-11:0] != '0);
+        e8  <= (OEW + 2)'(e7) + (OEW + 2)'($signed({1'b0, n7})) + (OEW + 2)'(134 - 8);
+        if (z8 || ef <= 0)  y9 <= 16'h0000;
+        else if (ef >= 255) y9 <= {s8, 15'h7F7F};
+        else                y9 <= {s8, ef[7:0], 7'(f8 + 8'(up8))};
+    end
+endmodule
+/* verilator lint_on DECLFILENAME */

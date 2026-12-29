@@ -1,15 +1,17 @@
-# O1 + O2 v4_lmhead (one slice: rows V0 .. V0+NV-1). Run inside WSL with ~/venvs/hw active:   make    make lint
-NV ?= 1024
-V0 ?= 0
+# O1 + O2 lm_head: NCH channels of v4_lmhead over vocabulary rows 0 .. NV-1. Run inside WSL with ~/venvs/hw active:
+#   make    make NCH=1 NV=1024 (one channel)    make lint
+NCH ?= 4
+NV ?= 1150
 SIM ?= verilator
 TOPLEVEL_LANG = verilog
 RTL := $(abspath $(CURDIR)/../../rtl)
-VERILOG_SOURCES = $(addprefix $(RTL)/,addtree_pipe.sv sync_fifo.sv in_quant.sv row_dot.sv stream_topk.sv v4_lmhead.sv)
-TOPLEVEL = v4_lmhead
+VERILOG_SOURCES = $(addprefix $(RTL)/,addtree_pipe.sv sync_fifo.sv in_quant.sv row_dot.sv stream_topk.sv exact_max.sv \
+    v4_lmhead.sv lm_head.sv)
+TOPLEVEL = lm_head
 MODULE = test_v4_lmhead
-PARAMS = -GNV=$(NV) -GV0=$(V0)
-export NV V0
-SIM_BUILD ?= $(HOME)/hwbuild/v4_lmhead
+PARAMS = -GNV=$(NV) -GNCH=$(NCH)
+export NV NCH
+SIM_BUILD ?= $(HOME)/hwbuild/v4_lmhead_nch$(NCH)
 COCOTB_RESULTS_FILE ?= $(SIM_BUILD)/results.xml
 EXTRA_ARGS += -Wall $(PARAMS)
 EXTRA_ARGS += -CFLAGS -DVL_VALUE_STRING_MAX_WORDS=2048

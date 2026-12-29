@@ -6,6 +6,7 @@ with the real weight records streamed from 4 simulated DDR channels (golden/imag
                            cross the first 16-token block and its scale word)
   perf                     M3: cycles per layer and DDR use per channel at the bandwidth of the build (make BW=755 for
                            the U250's DDR4 channel); writes golden/data/qwen3-1.7b-nq-1.0/l7_perf_bw<BW>.json
+                           (..._ocn<OCN>.json with on-chip weights: make BW=755 OCN=7)
   trace                    (manual: make BW=755 TESTCASE=trace) a 62-token cache preloaded, position 62 warms up,
                            position 63 is sampled every TW cycles (DDR words per port, idle cycles, weight-FIFO fill,
                            words taken by each slice); still bit-exact. Writes .../l7_trace_bw<BW>.json"""
@@ -28,6 +29,8 @@ NL, PMAX, KVBASE, WPL = 2, 64, 98304, 23936
 SLOTS = (0, 1)                       # real layer index in each slot
 FMT = LG.G.FORMATS["F16"]
 BW = int(os.environ.get("BW", "1000"))
+OCN = int(os.environ.get("OCN", "0"))           # every OCN-th weight word on chip (0: all from DDR)
+TAG = f"bw{BW}" + (f"_ocn{OCN}" if OCN else "")
 LOW = ("ld", "ws_en", "c_valid", "x_valid", "f_ready", "pw_valid")
 OP_LAYER, OP_FINAL, OP_DUMP = 0, 1, 2
 _M = {}
@@ -38,7 +41,7 @@ def model():
         _M["Ws"] = [LG.unpack_layer(BIG / f"layer_L{L}.npz") for L in SLOTS]
         _M["g"] = np.load(BIG / "model_global.npz")
         assert all(images.words_per_layer(W, c) == WPL for W in _M["Ws"] for c in range(4))
-        _M["blobs"] = [dict(enumerate(images.weight_blob(_M["Ws"], c))) for c in range(4)]
+        _M["blobs"] = [dict(enumerate(images.split_blob(images.weight_blob(_M["Ws"], c), OCN))) for c in range(4)]
     return _M["Ws"], _M["g"]
 
 
@@ -182,9 +185,9 @@ async def perf(dut):
     rate = BW / 1000
     for s in stats:
         s["ddr_util"] = [round((w + k + wr) / (s["cycles"] * rate), 4) for w, k, wr in zip(s["w"], s["kv"], s["wr"])]
-        s["weight_floor_cycles"] = round(WPL / rate)
-    out = {"bw_words_per_cycle": rate, "words_per_layer_per_channel": WPL, "layers": stats}
-    path = DATA / f"l7_perf_bw{BW}.json"
+        s["weight_floor_cycles"] = round(WPL * (1 - 1 / OCN if OCN else 1) / rate)
+    out = {"bw_words_per_cycle": rate, "on_chip_every": OCN, "words_per_layer_per_channel": WPL, "layers": stats}
+    path = DATA / f"l7_perf_{TAG}.json"
     path.write_text(json.dumps(out, indent=1), encoding="utf-8", newline="\n")
     for s in stats:
         dut._log.info(f"pos {s['pos']} slot {s['slot']}: {s['cycles']} cycles (floor {s['weight_floor_cycles']}), "
@@ -231,6 +234,6 @@ async def trace(dut):
                   for n in LG.LINS} for W, c in ((Ws[0], c) for c in range(4))]
     out = {"bw_words_per_cycle": BW / 1000, "tw": TW, "pos": P0 + 1, "words_per_layer_per_channel": WPL,
            "linears": list(LG.LINS), "lin_words": lin_words, "layers": marks, "samples": samples}
-    path = DATA / f"l7_trace_bw{BW}.json"
+    path = DATA / f"l7_trace_{TAG}.json"
     path.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8", newline="\n")
     dut._log.info(f"trace: {len(samples)} samples, layers {marks} -> {path}")

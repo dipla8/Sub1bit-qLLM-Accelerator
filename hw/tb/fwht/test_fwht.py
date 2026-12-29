@@ -14,8 +14,8 @@ import layer_golden as LG  # noqa: E402
 
 HD, PL = 128, 32
 NBH, NKW = HD // PL, HD // 64
-LAT_B, LAT_K = 19, 21          # final input beat -> first output word (fwht.sv header)
-II = 15                        # cycles per head at full rate
+LAT_B, LAT_K = 29, 40          # final input beat -> first output word (fwht.sv header)
+II_B, II_K = 15, 24            # cycles a head occupies the core (bf16 / KV mode)
 
 
 def expected(x, kv, tag):
@@ -83,15 +83,16 @@ async def latency(dut):
 
 @cocotb.test()
 async def full_rate_throughput(dut):
-    """Back-to-back heads, both modes interleaved: bit-exact, a head every II cycles in steady state."""
+    """Back-to-back heads, both modes interleaved: bit-exact, each head starts as soon as the one before it leaves the core."""
     await start(dut)
     rng = np.random.default_rng(1)
     heads = rand_heads(rng, 14)
     kvs = [k % 3 != 0 for k in range(len(heads))]
     tin, tout, first = await run(dut, heads, kvs, 1.0, 1.0, 1)
     st = [tout[first[h]] - (LAT_K - LAT_B if kv else 0) for h, kv in enumerate(kvs)]   # the head's core start
-    per = {st[h] - st[h - 1] for h in range(3, len(heads))}
-    assert per == {II}, f"head period {per} != {II}"
+    for h in range(3, len(heads)):
+        want = II_K if kvs[h - 1] else II_B
+        assert st[h] - st[h - 1] == want, f"head {h - 1} (kv={kvs[h - 1]}): period {st[h] - st[h - 1]} != {want}"
 
 
 @cocotb.test()

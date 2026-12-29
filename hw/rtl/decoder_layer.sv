@@ -122,15 +122,14 @@ module decoder_layer #(
 
     // ================================================================ memories
     logic [511:0] hbuf [NBH], xbuf [NBH], obuf [NBH], gbuf [NBI], mbuf [NBI];
-    logic [511:0] spre [SPD], spost [SOD], nwm [NWD], qkm [QKD];
+    logic [511:0] nwm [NWD], qkm [QKD];                      // s_pre, s_post: bram_sdp below
 
     always_ff @(posedge clk)
         if (pw_valid)
             case (pw_addr[17:16])
-                2'd0:    spre [SPA'(pw_addr[15:0])] <= pw_data;
-                2'd1:    spost[SOA'(pw_addr[15:0])] <= pw_data;
-                2'd2:    nwm  [NWA'(pw_addr[15:0])] <= pw_data;
-                default: qkm  [QKA'(pw_addr[15:0])] <= pw_data;
+                2'd2:    nwm[NWA'(pw_addr[15:0])] <= pw_data;
+                2'd3:    qkm[QKA'(pw_addr[15:0])] <= pw_data;
+                default: ;
             endcase
 
     // ================================================================ HR: HBUF (+ norm weights) reader
@@ -166,7 +165,8 @@ module decoder_layer #(
     logic [SPA-1:0] jspb;
     logic           xs_go, xs_sr, xs_re, xs_v, xs_r, xs_l, jok;
     logic [7:0]     xs_a;
-    logic [1023:0]  xs_q, xs_d;
+    logic [511:0]   xs_sp, xs_b1, xs_b2, xs_b3;              // s_pre word; buffer word 1, 2, 3 cycles after its read
+    logic [1023:0]  xs_d;
     logic [NS-1:0]  sl_xr;
 
     always_comb
@@ -179,14 +179,19 @@ module decoder_layer #(
         endcase
     assign xs_go = st == S_RUN && jok;
 
-    buf_reader #(.W(1024), .AW(8)) u_xs (
+    buf_reader #(.W(1024), .AW(8), .RL(3)) u_xs (
         .clk, .rst_n, .st_valid(xs_go), .st_ready(xs_sr), .st_base('0), .st_len((jx == 3'd6) ? 16'(NBI) : 16'(NBH)),
-        .re(xs_re), .ra(xs_a), .rq(xs_q), .m_valid(xs_v), .m_ready(xs_r), .m_data(xs_d), .m_last(xs_l)
+        .re(xs_re), .ra(xs_a), .rq({xs_sp, xs_b3}), .m_valid(xs_v), .m_ready(xs_r), .m_data(xs_d), .m_last(xs_l)
     );
-    always_ff @(posedge clk)
-        if (xs_re)
-            xs_q <= {spre[jspb + SPA'(xs_a)],
-                     (jsrc == 2'd1) ? obuf[xs_a[5:0]] : (jsrc == 2'd2) ? mbuf[xs_a] : xbuf[xs_a[5:0]]};
+    bram_sdp #(.W(512), .DEPTH(SPD)) u_spre (
+        .clk, .we(pw_valid && pw_addr[17:16] == 2'd0), .wa(SPA'(pw_addr[15:0])), .wd(pw_data),
+        .re(xs_re), .ra(jspb + SPA'(xs_a)), .q(xs_sp)
+    );
+    always_ff @(posedge clk) begin
+        if (xs_re) xs_b1 <= (jsrc == 2'd1) ? obuf[xs_a[5:0]] : (jsrc == 2'd2) ? mbuf[xs_a] : xbuf[xs_a[5:0]];
+        xs_b2 <= xs_b1;
+        xs_b3 <= xs_b2;
+    end
 
     always_ff @(posedge clk)
         if (xs_go && xs_sr) begin
@@ -230,11 +235,14 @@ module decoder_layer #(
     );
 
     assign so_go = so_pend;
-    buf_reader #(.W(512), .AW(SOA)) u_so (
+    buf_reader #(.W(512), .AW(SOA), .RL(3)) u_so (
         .clk, .rst_n, .st_valid(so_go), .st_ready(so_sr), .st_base(SOA'(32'(lay) * 640)), .st_len(16'd640),
         .re(so_re), .ra(so_a), .rq(so_q), .m_valid(so_v), .m_ready(so_r), .m_data(so_d), .m_last(so_l)
     );
-    always_ff @(posedge clk) if (so_re) so_q <= spost[so_a];
+    bram_sdp #(.W(512), .DEPTH(SOD)) u_spost (
+        .clk, .we(pw_valid && pw_addr[17:16] == 2'd1), .wa(SOA'(pw_addr[15:0])), .wd(pw_data),
+        .re(so_re), .ra(so_a), .q(so_q)
+    );
 
     out_conv #(.LANES(32), .YW(YW + 2), .OL(32), .EW(EW)) u_oc (
         .clk, .rst_n, .s_valid(sr_v), .s_ready(sr_r), .s_y(sr_y), .s_ez(sr_ez),

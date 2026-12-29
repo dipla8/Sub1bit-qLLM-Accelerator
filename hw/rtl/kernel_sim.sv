@@ -14,7 +14,8 @@ module kernel_sim #(
     parameter int BWN     = 1000,
     parameter int BWD     = 1000,
     parameter int LAT     = 40,
-    parameter int SEED    = 1
+    parameter int SEED    = 1,
+    parameter int OCN     = 7
 ) (
     input  logic            clk,
     input  logic            rst_n,
@@ -52,7 +53,8 @@ module kernel_sim #(
     logic [4*2-1:0]   arb, ari, ri, rs, awb, awi, bs, bi;
     logic [4*512-1:0] rd, wd;
 
-    accel_axi #(.NL(NL), .NV(NV), .K(K), .PMAX(PMAX), .AW(AW), .WPL(WPL), .KVBASE(KVBASE), .AUXBASE(AUXBASE)) u_k (
+    accel_axi #(.NL(NL), .NV(NV), .K(K), .PMAX(PMAX), .AW(AW), .WPL(WPL), .KVBASE(KVBASE), .AUXBASE(AUXBASE),
+               .OCN(OCN)) u_k (
         .clk, .rst_n, .s_axi_awvalid, .s_axi_awready, .s_axi_awaddr, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata,
         .s_axi_wstrb, .s_axi_bvalid, .s_axi_bready, .s_axi_bresp, .s_axi_arvalid, .s_axi_arready, .s_axi_araddr,
         .s_axi_rvalid, .s_axi_rready, .s_axi_rdata, .s_axi_rresp, .interrupt,

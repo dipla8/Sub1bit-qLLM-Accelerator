@@ -15,7 +15,7 @@ import layer_golden as LG  # noqa: E402
 
 OP = int(os.environ.get("OP", "0"))
 PL = 32
-LAT = 3                         # input beat -> its output beat (ew_bf16.sv header)
+LAT = 9 if OP == 0 else 13      # input beat -> its output beat (ew_bf16.sv header)
 
 
 def golden(a, b):
@@ -43,7 +43,7 @@ async def run(dut, a, b, p_valid, p_ready, seed):
 
 @cocotb.test()
 async def full_rate_latency(dut):
-    """Full rate: bit-exact, latency 3, II = 1. skip_add: random pairs (narrow and full exponent range, a = -b,
+    """Full rate: bit-exact, latency LAT, II = 1. skip_add: random pairs (narrow and full exponent range, a = -b,
     a ~ -b). silu_mul: every finite bf16 gate value (incl. +-0, subnormals, |g| >= 16) with random up values."""
     await start(dut)
     rng = np.random.default_rng(1)
