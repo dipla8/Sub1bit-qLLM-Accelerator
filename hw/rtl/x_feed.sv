@@ -70,8 +70,9 @@ module x_feed #(
     assign issue = qv && qr;
     for (genvar s = 0; s < NS; s++) begin : sl
         logic [UW-1:0] used, unused_cnt;            // beats sent and not yet known to be taken
-        (* shreg_extract = "no" *) logic [XL-1:0] bv, cr;     // real registers: they cross between the dies
-        (* shreg_extract = "no" *) logic [W-1:0]  bd [XL];
+        // real registers, one chain per slice (they hold the same x, so synthesis would merge them): they cross the dies
+        (* shreg_extract = "no", keep = "true" *) logic [XL-1:0] bv, cr;
+        (* shreg_extract = "no", keep = "true" *) logic [W-1:0]  bd [XL];
         logic          rdy;
         assign room[s] = used != UW'(FD);
         always_ff @(posedge clk) begin

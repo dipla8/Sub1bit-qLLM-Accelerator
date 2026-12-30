@@ -144,7 +144,7 @@ lm_head ≈ 1.63M cycles ≈ **5.4 ms per token, 185 tokens/s**. Before the 4-ch
 | Item | State |
 |---|---|
 | `tb/run_all.sh` | lint of every changed module and top passes at 4 and 8 channels (2026-12-30); the tests of the blocks changed on 2026-12-30 pass, one by one and with real layers; **a full run of the script is still to do** |
-| `tb/mutants.sh`: 59 mutants | the 16 for the blocks changed on 2026-12-30 and 3 full-chip ones were run again: all caught. The others not since: result of the 49-mutant run not recorded, before that 40 / 40 caught |
+| `tb/mutants.sh`: 59 mutants | the 16 for the blocks changed on 2026-12-30 and the 5 that use a whole layer or the whole chip were run again: all 21 caught. The others not since: result of the 49-mutant run not recorded, before that 40 / 40 caught |
 | Second simulator / X-propagation | ⬜ only Verilator (2-state); planned: an `--x-initial unique` run |
 | Reset in the middle of a run | ⬜ |
 | Synthesis / timing / area (DoD 5) | 🟡 every block meets 300 MHz on its own (`PIPELINING.md`); the 8 + 8 core is 837k LUTs without memory interfaces (`PROGRESS.md`, 2026-12-30); placement and routing ⬜ |
