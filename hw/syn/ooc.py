@@ -7,9 +7,11 @@ included. Timing is post-synthesis (estimated wires) and covers the paths inside
 block boundary, and everything placement decides (SLR crossings), are not checked here.
 
     python3 hw/syn/ooc.py                  run everything that is not up to date, then print the table
-    python3 hw/syn/ooc.py sign_accum ...   run these blocks (again)
+    python3 hw/syn/ooc.py sign_addtree ...   run these blocks (again)
     python3 hw/syn/ooc.py --report         only print the table
     python3 hw/syn/ooc.py --rereport [..]  repeat the reports from the saved checkpoints, no synthesis
+    OOC_NCH=8 python3 hw/syn/ooc.py ...    the same for 8 slices + 8 lm_head units (the blocks of accel_core only: there
+                                           is no board wrapper for it yet, so the shell side is not in the sum)
     python3 hw/syn/ooc.py --link [..]      put the synthesized blocks back together and time the paths between them
 
 Columns in / out / thru: the slowest path from an input port to a register, from a register to an output port, and
@@ -45,15 +47,19 @@ ONE_PROCESS = ("rt::set_parameter asyncLoadPart false; rt::set_parameter paralle
 
 # name: (top, count in accel_u250, parameters, own sources, black boxes)
 FIFO, TREE, PKG = "sync_fifo", "addtree_pipe", "bf16_pkg"
-NVC = 151936 // 4       # lm_head rows per channel
+N = int(os.environ.get("OOC_NCH", "4"))      # memory channels = slices = lm_head units
+RS = 1504 // N          # ranks per slice
+NVC = 151936 // N       # lm_head rows per channel
+WPL, OCN = {4: (24224, 7), 8: (12176, 0)}[N]
 BLOCKS = {
-    "sign_addtree": ("sign_addtree", 4, dict(LANES=512, XW=16, GROUP=512, DZ=0, SHW=1, ZW=30), [FIFO, TREE], []),
-    "sign_accum": ("sign_accum", 4, dict(LANES=512, ZW=30, ACCW=40, NW=12), [], []),
-    "in_quant_6144": ("in_quant", 4, dict(IN=6144, PL=32, XW=16, GROUP=0, DZ=0, SHW=1, EW=12), [FIFO], []),
-    "lowrank_slice": ("lowrank_slice", 4, dict(IN=6144, OUT=6144, RS=376, D=6, LANES=512, XW=16, GROUP=0, DZ=0, SHW=1,
-                                               ACCW=40, PL=32, EW=12),
-                      [FIFO], ["sign_addtree", "sign_accum", "in_quant"]),
-    "slice_reduce": ("slice_reduce", 1, dict(NS=4, LANES=512, YW=40, OL=32, EW=12), [FIFO], []),
+    "sign_addtree": ("sign_addtree", N, dict(LANES=512, GL=32, XW=16, DZ=0, SHW=1, ZW=30, YW=40), [FIFO, TREE], []),
+    "in_quant_6144": ("in_quant", 1, dict(IN=6144, PL=32, XW=16, GROUP=0, DZ=0, SHW=1, EW=12), [FIFO], []),
+    "x_feed": ("x_feed", 1, dict(NS=N, IN=6144, LANES=512, PL=32, XW=16, GROUP=0, DZ=0, SHW=1, EW=12, XWW=4,
+                                 CW=4 + (RS - 1).bit_length()), [FIFO], ["in_quant"]),
+    "lowrank_slice": ("lowrank_slice", N, dict(IN=6144, OUT=6144, RS=RS, LANES=512, XW=16, DZ=0, SHW=1, YW=40, PL=32,
+                                               EW=12),
+                      [FIFO], ["sign_addtree"]),
+    "slice_reduce": ("slice_reduce", 1, dict(NS=N, IL=16, YW=40, OW=42, EW=12), [FIFO, TREE], []),
     "out_conv": ("out_conv", 1, dict(LANES=32, YW=42, OL=32, EW=12), [FIFO], []),
     "rmsnorm_2048": ("rmsnorm", 1, dict(N=2048, PL=32), [PKG, FIFO], []),
     "rmsnorm_128": ("rmsnorm", 1, dict(N=128, PL=32), [PKG, FIFO], []),
@@ -67,20 +73,20 @@ BLOCKS = {
     "attn_vlane": ("attn_vlane", 512, dict(NWV=2, VBW=1, VW=8, WVW=24, ACCW=48, SAW=7), [], []),
     "attn_olane": ("attn_olane", 128, dict(ACCW=48, OEW=27), [], []),
     "kv_cache": ("kv_cache", 4, dict(AW=26, HPC=2, NL=28, PMAX=2048, BASE=1 << 20, LW=5, PW=16), [], []),
-    "decoder_layer": ("decoder_layer", 1, dict(NL=28, LW=5, PW=16, PMAX=2048, AW=26, KVBASE=1 << 20),
+    "decoder_layer": ("decoder_layer", 1, dict(NL=28, LW=5, PW=16, PMAX=2048, AW=26, KVBASE=1 << 20, NS=N),
                       [PKG, FIFO, "bram_sdp", "buf_reader"],
-                      ["lowrank_slice", "slice_reduce", "out_conv", "rmsnorm", "ew_bf16", "rope", "fwht", "attn_head",
+                      ["x_feed", "lowrank_slice", "slice_reduce", "out_conv", "rmsnorm", "ew_bf16", "rope", "fwht", "attn_head",
                        "kv_cache"]),
     "in_quant_2048": ("in_quant", 1, dict(IN=2048, PL=32, XW=16, GROUP=0, DZ=0, SHW=1, EW=12), [FIFO], []),
     "in_quant_128": ("in_quant", 5, dict(IN=128, PL=32, XW=16, GROUP=0, DZ=0, SHW=1, EW=12), [FIFO], []),   # fwht, attn_head
-    "row_dot_int4": ("row_dot", 4, dict(H=2048, WW=4, XW=16, PL=32, ACCW=32, SBW=27), [FIFO, TREE], []),
-    "row_dot_int8": ("row_dot", 4, dict(H=2048, WW=8, XW=16, PL=32, ACCW=36, SBW=35), [FIFO, TREE], []),
-    "stream_topk": ("stream_topk", 4, dict(K=64, SW=40, IW=18), [], []),
-    "v4_lmhead": ("v4_lmhead", 4, dict(H=2048, NV=NVC, V0=0, STEP=4, K=64, PL=32, IW=18), ["exact_max"],
+    "row_dot_int4": ("row_dot", N, dict(H=2048, WW=4, XW=16, PL=32, ACCW=32, SBW=27), [FIFO, TREE], []),
+    "row_dot_int8": ("row_dot", N, dict(H=2048, WW=8, XW=16, PL=32, ACCW=36, SBW=35), [FIFO, TREE], []),
+    "stream_topk": ("stream_topk", N, dict(K=64, SW=40, IW=18), [], []),
+    "v4_lmhead": ("v4_lmhead", N, dict(H=2048, NV=NVC, V0=0, STEP=N, K=64, PL=32, IW=18), ["exact_max"],
                   ["row_dot", "stream_topk"]),
-    "lm_head": ("lm_head", 1, dict(H=2048, NV=151936, NCH=4, K=64, PL=32, IW=18), ["exact_max"],
+    "lm_head": ("lm_head", 1, dict(H=2048, NV=151936, NCH=N, K=64, PL=32, IW=18), ["exact_max"],
                 ["in_quant", "v4_lmhead"]),
-    "weight_streamer": ("weight_streamer", 4, dict(AW=26, BASE=0, NWORDS=28 * 23936, BURST=64, FD=256, OCN=7),
+    "weight_streamer": ("weight_streamer", N, dict(AW=26, BASE=0, NWORDS=28 * WPL, BURST=64, FD=256, OCN=OCN),
                         [FIFO, "uram_sdp"], []),
     "axi_bridge_4": ("axi_bridge", 1, dict(NR=4, WAW=58, RFD=128, MAXW=16), [FIFO], []),
     "axi_bridge_3": ("axi_bridge", 3, dict(NR=3, WAW=58, RFD=128, MAXW=16), [FIFO], []),
@@ -89,20 +95,24 @@ BLOCKS = {
                     "lm_rfetch", "accel_core", "ctrl_regs", "accel_axi"],
                    ["decoder_layer", "weight_streamer", "lm_head", "axi_bridge"]),
 }
+if N != 4:              # no wrapper with N memory channels yet
+    for _b in ("axi_bridge_4", "axi_bridge_3", "accel_u250"):
+        del BLOCKS[_b]
 # Where each parent holds its children: block -> instances, relative to the parent
-K4 = range(4)
+K4, KN = range(4), range(N)
 KIDS = {
-    "lowrank_slice": {"in_quant_6144": ["u_a"], "sign_addtree": ["u_b"], "sign_accum": ["u_d"]},
+    "x_feed": {"in_quant_6144": ["u_a"]},
+    "lowrank_slice": {"sign_addtree": ["u_b"]},
     "attn_head": {"in_quant_128": ["u_a"], "attn_tree": [f"kdot[{g}].u_tree" for g in range(2)],
                   "attn_vlane": [f"pg[{g}].pl[{i}].u_v" for g in range(2) for i in range(64)],
                   "attn_olane": [f"olane[{i}].u_o" for i in range(32)]},
     "fwht": {"in_quant_128": ["u_a"]},
-    "decoder_layer": {"lowrank_slice": [f"slice[{c}].u_slice" for c in K4], "slice_reduce": ["u_reduce"],
+    "decoder_layer": {"x_feed": ["u_xf"], "lowrank_slice": [f"slice[{c}].u_slice" for c in KN], "slice_reduce": ["u_reduce"],
                       "out_conv": ["u_oc"], "rmsnorm_2048": ["u_rn"], "rmsnorm_128": ["u_qn"], "ew_add": ["u_skip"],
                       "ew_silu": ["u_silu"], "rope": ["u_rope"], "fwht": ["u_fwht"],
                       "attn_head": [f"chan[{c}].u_attn" for c in K4], "kv_cache": [f"chan[{c}].u_kv" for c in K4]},
     "v4_lmhead": {"row_dot_int4": ["u_p"], "row_dot_int8": ["u_r"], "stream_topk": ["u_k"]},
-    "lm_head": {"in_quant_2048": ["u_a"], "v4_lmhead": [f"ch[{c}].u_v4" for c in K4]},
+    "lm_head": {"in_quant_2048": ["u_a"], "v4_lmhead": [f"ch[{c}].u_v4" for c in KN]},
     "accel_u250": {"weight_streamer": [f"u_kernel/u_core/ch[{c}].u_ws" for c in K4],
                    "decoder_layer": ["u_kernel/u_core/u_layer"], "lm_head": ["u_kernel/u_core/u_lm"],
                    "axi_bridge_4": ["u_kernel/br[0].u_br"],
@@ -117,14 +127,20 @@ LINKS = {
     "attn": ("attn_head", None),
     "fwht": ("fwht", None),
     "lm": ("lm_head", None),
-    "layer": ("decoder_layer", r"(slice|chan)\[[1-3]\].*"),
-    "top": ("accel_u250", r".*u_layer/((slice|chan)\[[1-3]\]\.\w+|u_(oc|skip|silu|qn|fwht|reduce))|.*u_core/ch\[[1-3]\]\.u_ws"
-                          r"|.*u_lm/ch\[[1-3]\]\.u_v4"),
+    "layer": ("decoder_layer", r"(slice|chan)\[[1-7]\].*"),
+    "top": ("accel_u250", r".*u_layer/((slice|chan)\[[1-7]\]\.\w+|u_(oc|skip|silu|qn|fwht|reduce))|.*u_core/ch\[[1-7]\]\.u_ws"
+                          r"|.*u_lm/ch\[[1-7]\]\.u_v4"),
     "full": ("accel_u250", None),
 }
 NO_TIMING = {"full"}
 ROWS = {"LUT": "CLB LUTs", "LUTRAM": "LUT as Memory", "FF": "CLB Registers", "BRAM": "Block RAM Tile", "URAM": "URAM",
         "DSP": "DSPs"}
+
+
+def where(block):
+    """The block's result directory: the ones whose parameters or ports depend on N have their own for N != 4."""
+    own = N != 4 and block in ("x_feed", "lowrank_slice", "slice_reduce", "decoder_layer", "v4_lmhead", "lm_head", "weight_streamer")
+    return OUT / (f"{block}_n{N}" if own else block)
 
 
 SAME_FILE = {"attn_vlane": "attn_head", "attn_olane": "attn_head"}      # modules that share their parent's file
@@ -243,7 +259,7 @@ def batch(d, name, tcl):
 
 
 def run(block):
-    d = OUT / block
+    d = where(block)
     d.mkdir(parents=True, exist_ok=True)
     (d / "result.json").unlink(missing_ok=True)
     print(f"{block:15s} running, {meminfo('MemAvailable')} MB available ...", end=" ", flush=True)
@@ -262,7 +278,7 @@ def run(block):
 
 def rereport(block):
     """Repeats the reports from the saved checkpoint, without synthesizing."""
-    d = OUT / block
+    d = where(block)
     old = json.loads((d / "result.json").read_text())
     top = BLOCKS[block][0]
     log, err = batch(d, "report", report_script(block, "ap_clk" if top == "accel_u250" else "clk"))
@@ -350,6 +366,8 @@ report_utilization -file util.rpt
 
 
 def link(group):
+    if N != 4:
+        sys.exit("--link: only for the 4-channel design")
     d = OUT / "link" / group
     d.mkdir(parents=True, exist_ok=True)
     print(f"link {group:6s} running, {meminfo('MemAvailable')} MB available ...", end=" ", flush=True)
@@ -395,7 +413,7 @@ def checks():
 
 
 def fresh(block):
-    r = OUT / block / "result.json"
+    r = where(block) / "result.json"
     own, boxes = sources(block)
     return r.exists() and all(f.stat().st_mtime < r.stat().st_mtime for f in own + boxes)
 
@@ -405,7 +423,7 @@ def report():
           f" {'in':>6s} {'out':>6s} {'thru':>6s}")
     total, avail, missing = dict.fromkeys(ROWS, 0.0), {}, []
     for b, (_, n, _, _, _) in BLOCKS.items():
-        f = OUT / b / "result.json"
+        f = where(b) / "result.json"
         if not f.exists():
             missing.append(b)
             print(f"{b:15s} {n:2d}  (no result)")
@@ -436,7 +454,7 @@ def main():
         ok &= checks()
         sys.exit(not ok)
     if args[:1] == ["--rereport"]:
-        for b in args[1:] or [b for b in BLOCKS if (OUT / b / "result.json").exists()]:
+        for b in args[1:] or [b for b in BLOCKS if (where(b) / "result.json").exists()]:
             ok &= rereport(b)
     elif args != ["--report"]:
         bad = [a for a in args if a not in BLOCKS]

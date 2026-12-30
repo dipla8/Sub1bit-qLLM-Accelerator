@@ -1,11 +1,12 @@
-// Whole-model simulation top for tb/paris: accel_core (the complete accelerator, board parameters) on 4 DDR channel
+// Whole-model simulation top for tb/paris: accel_core (the complete accelerator, board parameters) on NCH memory channel
 // models whose contents come from sim.cpp (memory-mapped files, so the full 1.7B model fits in a laptop's memory).
 // Besides the clocked design it reports to sim.cpp, through DPI, what the test prints and checks:
 //   layer_word  the 64 words of the hidden state after every layer (compared bit for bit with the software model)
-//   cand        every exactly rescored lm_head candidate (4 channels x K), lm_ez the exponent of the hidden state
+//   cand        every exactly rescored lm_head candidate (NCH channels x K), lm_ez the exponent of the hidden state
 // pick is high in the cycle in which the lm_head hands its choice to the token loop, before it is taken.
 module paris_tb #(
-    parameter int NL = 28, NV = 151936, PMAX = 2048, AW = 26, WPL = 23936, KVBASE = 1 << 20, AUXBASE = 1 << 21, OCN = 7
+    parameter int NL = 28, NV = 151936, PMAX = 2048, AW = 26, WPL = 24224, KVBASE = 1 << 20, AUXBASE = 1 << 21, OCN = 7,
+                  NCH = 4, BWN = 755
 ) (
     input  logic         clk, rst_n, ws_run, start,
     input  logic [15:0]  plen, max_new,
@@ -21,34 +22,34 @@ module paris_tb #(
     output logic [17:0]  o_id,
     output logic         pick,
     output logic [17:0]  pick_id,
-    output logic [31:0]  st_rd [12],
-    output logic [31:0]  st_wr [4]
+    output logic [31:0]  st_rd [3*NCH],
+    output logic [31:0]  st_wr [NCH]
 );
     import "DPI-C" context function void layer_word(input int pos, input int lay, input int i, input bit [511:0] d);
     import "DPI-C" context function void cand(input int c, input int idx, input longint pm, input int e);
     import "DPI-C" context function void lm_ez(input int ez);
 
-    logic [11:0]       rq_v, rq_r, rd_v, rd_r;
-    logic [12*AW-1:0]  rq_a;
-    logic [12*16-1:0]  rq_l;
-    logic [12*512-1:0] rd_d;
-    logic [3:0]        wr_v, wr_r;
-    logic [4*AW-1:0]   wr_a;
-    logic [4*512-1:0]  wr_d;
-    logic [4*64-1:0]   wr_s;
+    logic [3*NCH-1:0]     rq_v, rq_r, rd_v, rd_r;
+    logic [3*NCH*AW-1:0]  rq_a;
+    logic [3*NCH*16-1:0]  rq_l;
+    logic [3*NCH*512-1:0] rd_d;
+    logic [NCH-1:0]       wr_v, wr_r;
+    logic [NCH*AW-1:0]    wr_a;
+    logic [NCH*512-1:0]   wr_d;
+    logic [NCH*64-1:0]    wr_s;
 
     accel_core #(.NL(NL), .LW(5), .NV(NV), .K(64), .IDW(18), .PW(16), .NGW(16), .PMAX(PMAX), .AW(AW), .WPL(WPL),
-                 .KVBASE(KVBASE), .AUXBASE(AUXBASE), .OCN(OCN)) u_core (
+                 .KVBASE(KVBASE), .AUXBASE(AUXBASE), .OCN(OCN), .NCH(NCH)) u_core (
         .clk, .rst_n, .start, .plen, .max_new, .eos, .busy, .p_valid, .p_ready, .p_id, .o_valid, .o_ready(1'b1),
         .o_id, .o_last, .pw_valid, .pw_addr, .pw_data, .wr_quiet(1'b1), .ws_run, .ws_load(1'b1),
         .rq_valid(rq_v), .rq_ready(rq_r), .rq_addr(rq_a), .rq_len(rq_l), .rd_valid(rd_v), .rd_ready(rd_r),
         .rd_data(rd_d), .wr_valid(wr_v), .wr_ready(wr_r), .wr_addr(wr_a), .wr_data(wr_d), .wr_strb(wr_s)
     );
 
-    for (genvar c = 0; c < 4; c++) begin : ch
+    for (genvar c = 0; c < NCH; c++) begin : ch
         logic [95:0] rd3;
         logic [31:0] unused_st, unused_id;
-        ddr_file #(.NR(3), .AW(AW), .LAT(40), .BWN(755), .BWD(1000), .ID(c)) u_ddr (
+        ddr_file #(.NR(3), .AW(AW), .LAT(40), .BWN(BWN), .BWD(1000), .ID(c)) u_ddr (
             .clk, .rst_n, .rq_valid(rq_v[3*c +: 3]), .rq_ready(rq_r[3*c +: 3]), .rq_addr(rq_a[3*c*AW +: 3*AW]),
             .rq_len(rq_l[3*c*16 +: 48]), .rd_valid(rd_v[3*c +: 3]), .rd_ready(rd_r[3*c +: 3]),
             .rd_data(rd_d[3*c*512 +: 3*512]), .wr_valid(wr_v[c]), .wr_ready(wr_r[c]), .wr_addr(wr_a[c*AW +: AW]),

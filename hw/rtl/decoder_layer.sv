@@ -1,5 +1,5 @@
-// L7 decoder_layer: the layer engine. One Qwen3-1.7B decoder layer for one token, on 4 slices (one per DDR
-// channel), bit-exact with hw/golden/layer_golden.decoder_layer. FINAL PLAN steps 1-3 put together.
+// L7 decoder_layer: the layer engine. One Qwen3-1.7B decoder layer for one token, on NS slices (4: one per DDR
+// channel; 8 with more memory channels) and 4 KV channels, bit-exact with hw/golden/layer_golden.decoder_layer. FINAL PLAN steps 1-3 put together.
 //
 // Commands (c_*; one at a time, `done` pulses when it has finished):
 //   op 0 LAYER  layer slot c_layer at position c_pos. With c_load the hidden state h is first taken from x_* (the
@@ -10,7 +10,7 @@
 //
 // One LAYER, as data moves (everything below runs concurrently; only data dependencies order it):
 //   x1 = rmsnorm(h, w_in)                     HBUF + w_in -> rmsnorm2048 -> XBUF
-//   q, k, v = linear(x1)                      XBUF + s_pre -> 4 slices -> slice_reduce -> out_conv (s_post) -> router
+//   q, k, v = linear(x1)                      XBUF + s_pre -> x_feed -> NS slices -> slice_reduce -> out_conv (s_post) -> router
 //     q, k heads -> rmsnorm128 (q_norm / k_norm) -> rope -> fwht: q (bf16) -> QB of its channel, k (int8) -> kv_cache
 //     v heads    -> rope (bypass)            -> fwht: v (int8) -> kv_cache
 //   attention: channel c runs KV heads 2c, 2c+1 (q heads 4c .. 4c+3): kv_cache streams tokens 0..pos-1 from DDR and
@@ -29,7 +29,7 @@
 //   1 s_post  slot*640 + [q 0, k 64, v 96, o 128, gate 192, up 384, down 576 .. 639]
 //   2 norms   slot*128 + [w_in 0, w_post 64];  final_norm at NL*128
 //   3 qk      slot*8   + [q_norm 0, k_norm 4]
-// DDR (per channel c): w_* = the slice's weight records (from a weight_streamer); kq/kd/kw = its kv_cache.
+// Memory: w_* = slice s's weight words (from a weight_streamer); kq/kd/kw = channel c's kv_cache.
 // Slices take format parameters XW/GROUP/DZ/SHW (F16 default), ranks per slice RQ (q, o), RK (k, v), RG (mlp).
 module decoder_layer #(
     parameter int NL     = 28,
@@ -42,9 +42,10 @@ module decoder_layer #(
     parameter int GROUP  = 0,
     parameter int DZ     = 0,
     parameter int SHW    = 1,
-    parameter int RQ     = 248,
-    parameter int RK     = 160,
-    parameter int RG     = 376
+    parameter int NS     = 4,
+    parameter int RQ     = 992 / NS,
+    parameter int RK     = 640 / NS,
+    parameter int RG     = 1504 / NS
 ) (
     input  logic                 clk,
     input  logic                 rst_n,
@@ -67,9 +68,9 @@ module decoder_layer #(
     input  logic                 pw_valid,
     input  logic [17:0]          pw_addr,
     input  logic [511:0]         pw_data,
-    input  logic [3:0]           w_valid,
-    output logic [3:0]           w_ready,
-    input  logic [4*512-1:0]     w_data,
+    input  logic [NS-1:0]        w_valid,
+    output logic [NS-1:0]        w_ready,
+    input  logic [NS*512-1:0]    w_data,
     output logic [3:0]           kq_valid,
     input  logic [3:0]           kq_ready,
     output logic [4*AW-1:0]      kq_addr,
@@ -83,15 +84,15 @@ module decoder_layer #(
     output logic [4*512-1:0]     kw_data,
     output logic [4*64-1:0]      kw_strb
 );
-    localparam int NS = 4, PL = 32, HD = 128, HPC = 2;
+    localparam int NC = 4, PL = 32, HD = 128, HPC = 2;      // NC: KV channels
     localparam int NBH = 64, NBI = 192;                    // beats of an H / I vector
-    localparam int YW = 40, EW = 12, D = 6;
-    localparam int WXW = 4, RSW = $clog2(RG + D + 1);
+    localparam int YW = 40, OW = 42, EW = 12;
+    localparam int WXW = 4, RSW = $clog2(RG);
     localparam int SPD = NL * 576, SOD = NL * 640, NWD = NL * 128 + NBH, QKD = NL * 8;
     localparam int SPA = $clog2(SPD), SOA = $clog2(SOD), NWA = $clog2(NWD), QKA = $clog2(QKD);
     localparam logic [1:0] OP_LAYER = 2'd0, OP_FINAL = 2'd1;   // 2 = DUMP
 
-    initial assert (RQ <= RG && RK <= RG && RK >= D) else $error("decoder_layer: rank parameters");
+    initial assert (RQ <= RG && RK <= RG && NS * RQ == 992 && NS * RK == 640 && NS * RG == 1504) else $error("decoder_layer: ranks");
 
     // ================================================================ command
     typedef enum logic [1:0] {S_IDLE, S_LOAD, S_RUN, S_OUT} st_t;
@@ -167,7 +168,6 @@ module decoder_layer #(
     logic [7:0]     xs_a;
     logic [511:0]   xs_sp, xs_b1, xs_b2, xs_b3;              // s_pre word; buffer word 1, 2, 3 cycles after its read
     logic [1023:0]  xs_d;
-    logic [NS-1:0]  sl_xr;
 
     always_comb
         case (jx)
@@ -204,10 +204,10 @@ module decoder_layer #(
 
     // ================================================================ slices -> slice_reduce -> out_conv
     logic [NS-1:0]          sl_mv, sl_mr;
-    logic [NS*512*YW-1:0]   sl_y;
+    logic [NS*16*YW-1:0]    sl_y;
     logic [NS*EW-1:0]       sl_ez;
     logic                   sr_v, sr_r;
-    logic [32*(YW+2)-1:0]   sr_y;
+    logic [32*OW-1:0]       sr_y;
     logic signed [EW-1:0]   sr_ez;
     logic                   so_go, so_pend, so_sr, so_re, so_v, so_r, so_l;
     logic [SOA-1:0]         so_a;
@@ -215,21 +215,29 @@ module decoder_layer #(
     logic                   oc_v, oc_r;
     logic [511:0]           oc_d;
 
-    assign xs_r = &sl_xr;
+    // stage a once, for all slices
+    logic [NS-1:0]          q_v, q_r, q_l;
+    logic [NS*PL*XW-1:0]    q_q;
+    logic [NS*SHW-1:0]      q_sh;
+    logic [NS*EW-1:0]       q_ez;
+    localparam int CFW = 2 * WXW + RSW;
+    logic [NS*CFW-1:0]      q_cfg;
+    x_feed #(.NS(NS), .IN(6144), .LANES(512), .PL(PL), .XW(XW), .GROUP(GROUP), .DZ(DZ), .SHW(SHW), .EW(EW), .XWW(WXW),
+             .CW(WXW + RSW)) u_xf (
+        .clk, .rst_n, .x_valid(xs_v), .x_ready(xs_r), .x_x(xs_d[511:0]), .x_sp(xs_d[1023:512]), .x_wxl(jwxl),
+        .x_cfg({jwol, jrsl}), .q_valid(q_v), .q_ready(q_r), .q_q, .q_sh, .q_last(q_l), .q_ez, .q_cfg
+    );
     for (genvar s = 0; s < NS; s++) begin : slice
-        logic signed [EW-1:0] ez;
-        lowrank_slice #(.IN(6144), .OUT(6144), .RS(RG), .D(D), .LANES(512), .XW(XW), .GROUP(GROUP), .DZ(DZ),
-                        .SHW(SHW), .ACCW(YW), .PL(PL), .EW(EW)) u_slice (
-            .clk, .rst_n,
-            .x_valid(xs_v && xs_r), .x_ready(sl_xr[s]), .x_x(xs_d[511:0]), .x_sp(xs_d[1023:512]),
-            .x_wxl(jwxl), .x_wol(jwol), .x_rsl(jrsl),
+        lowrank_slice #(.IN(6144), .OUT(6144), .RS(RG), .LANES(512), .XW(XW), .DZ(DZ), .SHW(SHW), .YW(YW), .PL(PL),
+                        .EW(EW)) u_slice (
+            .clk, .rst_n, .q_valid(q_v[s]), .q_ready(q_r[s]), .q_q(q_q[s*PL*XW +: PL*XW]), .q_sh(q_sh[s*SHW +: SHW]),
+            .q_last(q_l[s]), .q_ez(q_ez[s*EW +: EW]), .q_cfg(q_cfg[s*CFW +: CFW]),
             .w_valid(w_valid[s]), .w_ready(w_ready[s]), .w_data(w_data[s*512 +: 512]),
-            .m_valid(sl_mv[s]), .m_ready(sl_mr[s]), .m_y(sl_y[s*512*YW +: 512*YW]), .m_ez(ez)
+            .m_valid(sl_mv[s]), .m_ready(sl_mr[s]), .m_y(sl_y[s*16*YW +: 16*YW]), .m_ez(sl_ez[s*EW +: EW])
         );
-        assign sl_ez[s*EW +: EW] = ez;
     end
 
-    slice_reduce #(.NS(NS), .LANES(512), .YW(YW), .OL(32), .EW(EW)) u_reduce (
+    slice_reduce #(.NS(NS), .IL(16), .YW(YW), .OW(OW), .EW(EW)) u_reduce (
         .clk, .rst_n, .s_valid(sl_mv), .s_ready(sl_mr), .s_y(sl_y), .s_ez(sl_ez),
         .m_valid(sr_v), .m_ready(sr_r), .m_y(sr_y), .m_ez(sr_ez)
     );
@@ -244,7 +252,7 @@ module decoder_layer #(
         .re(so_re), .ra(so_a), .q(so_q)
     );
 
-    out_conv #(.LANES(32), .YW(YW + 2), .OL(32), .EW(EW)) u_oc (
+    out_conv #(.LANES(32), .YW(OW), .OL(32), .EW(EW)) u_oc (
         .clk, .rst_n, .s_valid(sr_v), .s_ready(sr_r), .s_y(sr_y), .s_ez(sr_ez),
         .so_valid(so_v), .so_ready(so_r), .so_data(so_d),
         .m_valid(oc_v), .m_ready(oc_r), .m_out(oc_d)
@@ -356,13 +364,13 @@ module decoder_layer #(
 
     // ================================================================ attention: one attn_head + kv_cache per channel
     logic [3:0]   at_mv, at_mr;
-    logic [511:0] at_mo [NS];
-    logic [4:0]   ocnt [NS];
-    logic [2:0]   qcnt [NS];
+    logic [511:0] at_mo [NC];
+    logic [4:0]   ocnt [NC];
+    logic [2:0]   qcnt [NC];
     logic         alock;
     logic [1:0]   ach, abeat;
 
-    for (genvar c = 0; c < NS; c++) begin : chan
+    for (genvar c = 0; c < NC; c++) begin : chan
         logic [511:0] qb [16];
         logic [1:0]   afeed, areq;
         logic [2:0]   fbeat;
@@ -461,7 +469,7 @@ module decoder_layer #(
                 endcase
                 xwr <= '0; owr <= '0; mwr <= '0; hwc <= '0; ob <= '0; rph <= '0; fb <= '0;
                 gr_started <= 1'b0;
-                for (int c = 0; c < NS; c++) begin
+                for (int c = 0; c < NC; c++) begin
                     ocnt[c] <= '0;
                     qcnt[c] <= '0;
                 end
@@ -493,7 +501,7 @@ module decoder_layer #(
             end
             // attention output arbiter: lock a channel for one head (4 beats)
             if (!alock) begin
-                for (int c = NS - 1; c >= 0; c--)
+                for (int c = NC - 1; c >= 0; c--)
                     if (at_mv[c]) begin
                         alock <= 1'b1;
                         ach   <= 2'(c);

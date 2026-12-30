@@ -23,14 +23,13 @@ lint() {  # name, top, params, files...
 if python3 "$HW/golden/test_golden.py" >"$LOGS/golden.log" 2>&1; then echo "GOLD PASS  $(grep -c PASS "$LOGS/golden.log") independent golden-model checks"; else echo "GOLD FAIL"; tail -5 "$LOGS/golden.log"; fail=1; fi
 
 U1="$RTL/addtree_pipe.sv $RTL/sync_fifo.sv $RTL/sign_addtree.sv"
-lint U1_F16 sign_addtree "-GXW=16 -GGROUP=512 -GDZ=0 -GSHW=1" $U1
-lint U1_F8X sign_addtree "-GXW=8 -GGROUP=32 -GDZ=8 -GSHW=4" $U1
-for nw in 1 2 4 12 19; do lint "U2_NW$nw" sign_accum "-GNW=$nw" "$RTL/sign_accum.sv"; done
+lint U1_F16 sign_addtree "-GXW=16 -GDZ=0 -GSHW=1" $U1
+lint U1_F8X sign_addtree "-GXW=8 -GDZ=8 -GSHW=4" $U1
 F16="-GXW=16 -GGROUP=0 -GDZ=0 -GSHW=1"; F8X="-GXW=8 -GGROUP=32 -GDZ=8 -GSHW=4"
 lint U3a_F16 in_quant "$F16" "$RTL/sync_fifo.sv" "$RTL/in_quant.sv"
 lint U3a_F8X in_quant "$F8X" "$RTL/sync_fifo.sv" "$RTL/in_quant.sv"
 lint U3e out_conv "" "$RTL/sync_fifo.sv" "$RTL/out_conv.sv"
-U4="$RTL/addtree_pipe.sv $RTL/sync_fifo.sv $RTL/sign_addtree.sv $RTL/sign_accum.sv $RTL/in_quant.sv $RTL/out_conv.sv $RTL/lowrank_slice.sv $RTL/lowrank_linear.sv"
+U4="$RTL/addtree_pipe.sv $RTL/sync_fifo.sv $RTL/sign_addtree.sv $RTL/in_quant.sv $RTL/out_conv.sv $RTL/x_feed.sv $RTL/lowrank_slice.sv $RTL/slice_reduce.sv $RTL/lowrank_linear.sv"
 lint U4_F16_K lowrank_linear "$F16 -GIN=2048 -GOUT=1024 -GRS=640" $U4
 lint U4_F8X_DOWN lowrank_linear "$F8X -GIN=6144 -GOUT=2048 -GRS=376" $U4
 lint O1_K64 stream_topk "" "$RTL/stream_topk.sv"
@@ -51,7 +50,7 @@ lint L2 rope "" $B "$RTL/rope.sv"
 lint L3 fwht "" $B "$RTL/in_quant.sv" "$RTL/fwht.sv"
 lint L5_skip ew_bf16 "-GOP=0" $B "$RTL/ew_bf16.sv"
 lint L5_silu ew_bf16 "-GOP=1" $B "$RTL/ew_bf16.sv"
-lint L6 slice_reduce "" "$RTL/sync_fifo.sv" "$RTL/slice_reduce.sv"
+lint L6 slice_reduce "" "$RTL/addtree_pipe.sv" "$RTL/sync_fifo.sv" "$RTL/slice_reduce.sv"
 lint L4_kv kv_cache "" "$RTL/kv_cache.sv"
 lint M1 ddr_model "" "$RTL/sync_fifo.sv" "$RTL/ddr_model.sv"
 WS="$RTL/sync_fifo.sv $RTL/uram_sdp.sv $RTL/weight_streamer.sv"
@@ -59,7 +58,7 @@ lint M2 weight_streamer "" $WS
 lint M2_oc7 weight_streamer "-GNWORDS=670208 -GOCN=7" $WS
 lint L7_bufrd buf_reader "" "$RTL/sync_fifo.sv" "$RTL/buf_reader.sv"
 lint L7_bram bram_sdp "-GDEPTH=17920" "$RTL/bram_sdp.sv"
-L7="$B $RTL/addtree_pipe.sv $RTL/sign_addtree.sv $RTL/sign_accum.sv $RTL/in_quant.sv $RTL/out_conv.sv $RTL/lowrank_slice.sv $RTL/slice_reduce.sv $RTL/rmsnorm.sv $RTL/rope.sv $RTL/fwht.sv $RTL/ew_bf16.sv $RTL/attn_head.sv $RTL/kv_cache.sv $RTL/bram_sdp.sv $RTL/buf_reader.sv"
+L7="$B $RTL/addtree_pipe.sv $RTL/sign_addtree.sv $RTL/in_quant.sv $RTL/out_conv.sv $RTL/x_feed.sv $RTL/lowrank_slice.sv $RTL/slice_reduce.sv $RTL/rmsnorm.sv $RTL/rope.sv $RTL/fwht.sv $RTL/ew_bf16.sv $RTL/attn_head.sv $RTL/kv_cache.sv $RTL/bram_sdp.sv $RTL/buf_reader.sv"
 lint L7_NL28 decoder_layer "" $L7 "$RTL/decoder_layer.sv"
 lint L7_NL2 decoder_layer "-GNL=2 -GPMAX=64 -GAW=17 -GKVBASE=98304" $L7 "$RTL/decoder_layer.sv"
 lint O5_ropef rope_fetch "" "$RTL/rope_fetch.sv"
@@ -70,6 +69,7 @@ lint O5_share rd_share "" "$RTL/sync_fifo.sv" "$RTL/rd_share.sv"
 CORE="$L7 $RTL/decoder_layer.sv $RTL/uram_sdp.sv $RTL/weight_streamer.sv $RTL/embed_fetch.sv $RTL/token_loop.sv $RTL/token_ctrl.sv $RTL/row_dot.sv $RTL/stream_topk.sv $RTL/exact_max.sv $RTL/v4_lmhead.sv $RTL/lm_head.sv $RTL/rope_fetch.sv $RTL/rd_share.sv $RTL/lm_pstream.sv $RTL/lm_rfetch.sv $RTL/accel_core.sv"
 lint O5_core_fullvocab accel_core "-GNV=151936 -GAW=26" $CORE
 lint O5_core_nooc accel_core "-GNV=151936 -GAW=26 -GOCN=0" $CORE
+lint O5_core_nch8 accel_core "-GNV=151936 -GAW=26 -GOCN=0 -GNCH=8 -GWPL=12176" $CORE
 lint O5_sim accel_sim "" $CORE "$RTL/ddr_model.sv" "$RTL/accel_sim.sv"
 lint B1_bridge3 axi_bridge "" "$RTL/sync_fifo.sv" "$RTL/axi_bridge.sv"
 lint B1_bridge4 axi_bridge "-GNR=4" "$RTL/sync_fifo.sv" "$RTL/axi_bridge.sv"
@@ -93,7 +93,6 @@ test() {  # name, dir, make args...
 
 test U1_F16 sign_addtree FMT=F16
 test U1_F8X sign_addtree FMT=F8X
-for nw in 1 2 4 12 19; do test "U2_NW$nw" sign_accum NW=$nw; done
 test U3a_F16 in_quant FMT=F16
 test U3a_F8X in_quant FMT=F8X
 test U3e out_conv
@@ -113,6 +112,7 @@ test L3 fwht
 test L5_skip ew_bf16 OP=0
 test L5_silu ew_bf16 OP=1
 test L6 slice_reduce
+test L6_ns8 slice_reduce NS=8
 test L4_kv kv_cache
 test M12 ddr_model
 test M12_oc7 ddr_model OCN=7
@@ -122,9 +122,11 @@ test O5_lmfetch_256 lm_fetch NVC=256
 test L7_bufrd buf_reader
 test L7_bufrd_rl1 buf_reader RL=1
 test L7 decoder_layer TESTCASE=layers_from_empty_cache,cache_block_boundary
+test L7_ns8 decoder_layer NS=8 TESTCASE=cache_block_boundary
 test M3_bw755 decoder_layer BW=755 TESTCASE=perf
 test M3_bw755_oc7 decoder_layer BW=755 OCN=7 TESTCASE=perf
 test O5 accel
+test O5_nch8 accel NCH=8 OCN=0
 test B1_bridge3 axi_bridge
 test B1_bridge4 axi_bridge NR=4
 test B1 kernel

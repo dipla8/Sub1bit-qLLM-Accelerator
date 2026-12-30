@@ -8,7 +8,7 @@ module kernel_sim #(
     parameter int K       = 64,
     parameter int PMAX    = 64,
     parameter int AW      = 18,
-    parameter int WPL     = 23936,
+    parameter int WPL     = 24224,
     parameter int KVBASE  = 49152,
     parameter int AUXBASE = 65536,
     parameter int BWN     = 1000,

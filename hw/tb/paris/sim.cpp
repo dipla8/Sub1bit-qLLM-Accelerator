@@ -1,4 +1,4 @@
-// Simulation driver of tb/paris (started by paris.py). Holds the 4 DDR channels (weights, lm_head and embedding are
+// Simulation driver of tb/paris (started by paris.py). Holds the NCH memory channels (weights, lm_head and embedding are
 // memory-mapped files, the KV cache is plain memory), loads the parameter memories, runs the prompt, and reports on
 // stdout, one line per event:
 //   L pos layer cycle bad      a layer finished; bad = words that differ from the software model (0 = identical)
@@ -21,7 +21,7 @@
 #include <sys/stat.h>
 #include <vector>
 typedef unsigned char u8;
-static const long PB = AUXBASE, NVC = (NV + 3) / 4, RB = PB + NVC * 16 + (NVC + 63) / 64, TB = RB + NVC * 33;
+static const long PB = AUXBASE, NVC = (NV + NCH - 1) / NCH, RB = PB + NVC * 16 + (NVC + 63) / 64, TB = RB + NVC * 33;
 static const long KVW = (long)NL * 2 * (PMAX / 16 * 65);
 struct File { const u8* p; long n; };
 static std::string dir;
@@ -39,8 +39,8 @@ static File npy(const char* name) {                       // numpy file: skip it
     long h = 10 + f.p[8] + 256 * f.p[9];
     return {f.p + h, f.n - h};
 }
-static File W[4], A, W4, SB, W8, EMB, ROPE, GOLD, PAR;
-static u8* KV[4];
+static File W[NCH], A, W4, SB, W8, EMB, ROPE, GOLD, PAR;
+static u8* KV[NCH];
 static long bad_reads = 0, wrong = 0, cyc = 0, last_event = 0, plen;
 static int lbad = 0, ez = 0;
 struct Cand { int c, idx, e; long long pm; };
@@ -54,10 +54,10 @@ void memrd(int ch, int a, int, svBitVecVal* d) {
     else if (a >= KVBASE && a < KVBASE + KVW) memcpy(o, KV[ch] + 64L * (a - KVBASE), 64);
     else if (a >= PB && a < RB) {                          // int4 groups: [64 scales][64 rows x 16 words]
         long g = (a - PB) / 1025, w = (a - PB) % 1025;
-        if (!w) { for (int b = 0; b < 64; b++) { long r = ch + 4 * (64 * g + b); if (r < NV) o[b] = A.p[r]; } }
-        else { long r = ch + 4 * (64 * g + (w - 1) / 16); if (r < NV) memcpy(o, W4.p + r * 1024 + 64 * ((w - 1) % 16), 64); }
+        if (!w) { for (int b = 0; b < 64; b++) { long r = ch + NCH * (64 * g + b); if (r < NV) o[b] = A.p[r]; } }
+        else { long r = ch + NCH * (64 * g + (w - 1) / 16); if (r < NV) memcpy(o, W4.p + r * 1024 + 64 * ((w - 1) % 16), 64); }
     } else if (a >= RB && a < TB) {                        // int8 rows: [bf16 scale][32 words]
-        long r = ch + 4 * ((a - RB) / 33), w = (a - RB) % 33;
+        long r = ch + NCH * ((a - RB) / 33), w = (a - RB) % 33;
         if (r < NV) { if (!w) memcpy(o, SB.p + 2 * r, 2); else memcpy(o, W8.p + r * 2048 + 64 * (w - 1), 64); }
     } else if (ch == 0 && a >= TB && a < TB + 64L * NV) memcpy(o, EMB.p + 64L * (a - TB), 64);
     else if (ch == 1 && a >= TB && a < TB + 4L * PMAX) memcpy(o, ROPE.p + 64L * (a - TB), 64);
@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
     bool keep = atoi(argv[5]) != 0;
     std::vector<int> ids;
     for (int i = 6; i < argc; i++) ids.push_back(atoi(argv[i]));
-    for (int c = 0; c < 4; c++) {
+    for (int c = 0; c < NCH; c++) {
         W[c] = mapf(("weights" + std::to_string(c) + ".bin").c_str());
         if (W[c].n != 64L * NL * WPL) { fprintf(stderr, "weights%d.bin has the wrong size\n", c); return 1; }
         KV[c] = (u8*)malloc(64 * KVW);
@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
         if (t.pick) {
             FILE* f = fopen((dir + "/pick.txt").c_str(), "w");
             fprintf(f, "cycle %ld\nid %d\nez %d\n", cyc, (int)t.pick_id, ez);
-            for (int c = 0; c < 4; c++) fprintf(f, "ddr %d %u %u %u %u\n", c, t.st_rd[3 * c], t.st_rd[3 * c + 1], t.st_rd[3 * c + 2], t.st_wr[c]);
+            for (int c = 0; c < NCH; c++) fprintf(f, "ddr %d %u %u %u %u\n", c, t.st_rd[3 * c], t.st_rd[3 * c + 1], t.st_rd[3 * c + 2], t.st_wr[c]);
             for (auto& x : cands) fprintf(f, "cand %d %d %lld %d\n", x.c, x.idx, x.pm, x.e);
             fclose(f);
             printf("K %d\n", (int)t.pick_id); fflush(stdout);

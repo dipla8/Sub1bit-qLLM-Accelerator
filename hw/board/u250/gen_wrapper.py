@@ -51,7 +51,7 @@ module accel_u250 #(
 ) (
 {chr(10).join(ports)}
 );
-    accel_axi #(.NL(NL), .NV(NV), .K(64), .PMAX(PMAX), .AW(AW), .WPL(23936), .KVBASE(KVBASE),
+    accel_axi #(.NL(NL), .NV(NV), .K(64), .PMAX(PMAX), .AW(AW), .WPL(24224), .KVBASE(KVBASE),
                 .AUXBASE(AUXBASE), .OCN(OCN)) u_kernel (
 {chr(10).join(conn)}
     );

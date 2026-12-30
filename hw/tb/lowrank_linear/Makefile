@@ -6,7 +6,7 @@ SHAPE ?= K
 SIM ?= verilator
 TOPLEVEL_LANG = verilog
 RTL := $(abspath $(CURDIR)/../../rtl)
-VERILOG_SOURCES = $(addprefix $(RTL)/,addtree_pipe.sv sync_fifo.sv sign_addtree.sv sign_accum.sv in_quant.sv out_conv.sv lowrank_slice.sv lowrank_linear.sv)
+VERILOG_SOURCES = $(addprefix $(RTL)/,addtree_pipe.sv sync_fifo.sv sign_addtree.sv in_quant.sv out_conv.sv x_feed.sv lowrank_slice.sv slice_reduce.sv lowrank_linear.sv)
 TOPLEVEL = lowrank_linear
 MODULE = test_lowrank_linear
 ifeq ($(FMT),F8X)

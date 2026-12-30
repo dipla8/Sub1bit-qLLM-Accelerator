@@ -62,7 +62,8 @@ def full_ranks(case):
 @cocotb.test(timeout_time=3, timeout_unit="ms")
 async def full_rate_stream(dut):
     """All streams valid, consumer always ready, 3 tokens back to back: bit-exact, and the weight stream (the DDR
-    side) must run at 1 word per cycle with no idle cycle inside a linear or between linears."""
+    side) runs at 1 word per cycle: no idle cycle between linears, inside one only the wait for the last z values
+    (z is readable 16 cycles after its V row, the first U step reads it after C = ceil(RS/32) words)."""
     await start(dut, LOW)
     case = Vx.random_case(IN, OUT, RS, fmt, T=3, seed=21)
     tx, tw, tout, nw = await run(dut, case, np.arange(RS), range(3), 1.0, 1.0, 0)
@@ -70,7 +71,8 @@ async def full_rate_stream(dut):
     gaps = [tw[(k + 1) * nw] - tw[k * nw + nw - 1] - 1 for k in range(2)]
     first = tw[0] - tx[IN // PL - 1]
     tail = tout[OUT // OL - 1] - tw[nw - 1]
-    assert inside == [0, 0, 0], f"weight stream stalled inside a linear: {inside} cycles"
+    wait = max(0, (16 if fmt.dz == 0 else 17) - -(-RS // 32))
+    assert inside == [wait] * 3, f"weight stream stalled inside a linear: {inside} cycles, expected {wait}"
     assert gaps == [0, 0], f"weight stream idle between linears: {gaps} cycles (ping-pong x buffer should hide stage a)"
     dut._log.info(f"{FMT} {SHAPE}: {nw} weight words per linear at 1 word/cycle; gap between linears {gaps} cycles; "
                   f"last x beat -> first weight word {first}; last weight word -> last output beat {tail}")

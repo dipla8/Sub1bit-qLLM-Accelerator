@@ -8,9 +8,9 @@ VERILOG_SOURCES = $(RTL)/addtree_pipe.sv $(RTL)/sync_fifo.sv $(RTL)/sign_addtree
 TOPLEVEL = sign_addtree
 MODULE = test_sign_addtree
 ifeq ($(FMT),F8X)
-  PARAMS = -GXW=8 -GGROUP=32 -GDZ=8 -GSHW=4
+  PARAMS = -GXW=8 -GDZ=8 -GSHW=4
 else
-  PARAMS = -GXW=16 -GGROUP=512 -GDZ=0 -GSHW=1
+  PARAMS = -GXW=16 -GDZ=0 -GSHW=1
 endif
 export FMT
 SIM_BUILD ?= $(HOME)/hwbuild/sign_addtree_$(FMT)

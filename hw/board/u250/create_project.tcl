@@ -17,7 +17,7 @@ if {[file exists $dir/accel_u250.xpr]} { error "$dir/accel_u250.xpr already exis
 create_project accel_u250 $dir -part $part
 
 # Synthesizable RTL (same list as package_xo.tcl)
-set srcs {bf16_pkg sync_fifo addtree_pipe sign_addtree sign_accum in_quant out_conv lowrank_slice slice_reduce rmsnorm
+set srcs {bf16_pkg sync_fifo addtree_pipe sign_addtree in_quant out_conv x_feed lowrank_slice slice_reduce rmsnorm
           rope fwht ew_bf16 attn_head kv_cache bram_sdp buf_reader decoder_layer uram_sdp weight_streamer embed_fetch token_loop
           token_ctrl row_dot stream_topk exact_max v4_lmhead lm_head rope_fetch rd_share lm_pstream lm_rfetch accel_core
           axi_bridge ctrl_regs accel_axi}

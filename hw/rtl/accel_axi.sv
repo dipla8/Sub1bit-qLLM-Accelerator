@@ -23,7 +23,7 @@ module accel_axi #(
     parameter int K         = 64,
     parameter int PMAX      = 2048,
     parameter int AW        = 26,
-    parameter int WPL       = 23936,
+    parameter int WPL       = 24224,
     parameter int KVBASE    = 0,
     parameter int AUXBASE   = 0,
     parameter int OCN       = 7

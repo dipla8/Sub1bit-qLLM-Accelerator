@@ -4,8 +4,8 @@
 SIM ?= verilator
 TOPLEVEL_LANG = verilog
 RTL := $(abspath $(CURDIR)/../../rtl)
-VERILOG_SOURCES = $(addprefix $(RTL)/,bf16_pkg.sv addtree_pipe.sv sync_fifo.sv sign_addtree.sv sign_accum.sv \
-    in_quant.sv out_conv.sv lowrank_slice.sv slice_reduce.sv rmsnorm.sv rope.sv fwht.sv ew_bf16.sv attn_head.sv \
+VERILOG_SOURCES = $(addprefix $(RTL)/,bf16_pkg.sv addtree_pipe.sv sync_fifo.sv sign_addtree.sv \
+    in_quant.sv out_conv.sv x_feed.sv lowrank_slice.sv slice_reduce.sv rmsnorm.sv rope.sv fwht.sv ew_bf16.sv attn_head.sv \
     kv_cache.sv bram_sdp.sv buf_reader.sv decoder_layer.sv uram_sdp.sv weight_streamer.sv embed_fetch.sv token_loop.sv \
     token_ctrl.sv row_dot.sv stream_topk.sv exact_max.sv v4_lmhead.sv lm_head.sv rope_fetch.sv rd_share.sv \
     lm_pstream.sv lm_rfetch.sv accel_core.sv axi_bridge.sv \

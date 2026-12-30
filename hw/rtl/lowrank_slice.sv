@@ -1,253 +1,252 @@
-// U4 lowrank_slice: FINAL PLAN stages a-d fused for one slice (one DDR channel's rank range). No barrier anywhere:
-// the stream of weight records drives everything, and each z_k goes from GEMV#1 to GEMV#2 through a small FIFO.
+// U4 lowrank_slice: FINAL PLAN stages a-d fused for one slice (one memory channel's rank range):
+//     y = U . (V . (s_pre . x)) over this slice's Rs ranks. Both GEMVs run on one adder tree (U1 sign_addtree).
 //
-//   x_* : the input vector, PL bf16 elements of x and of s_pre per beat (IN/PL beats)  -> U3a in_quant -> x buffer
-//   w_* : the weight record stream of hw/golden/packer.py (512-bit words, record t = [V row t if t < RS] ++
-//         [U column t-D if t >= D]). V words go to U1 sign_addtree with the matching x buffer word; U words go to
-//         U2 sign_accum with z from U1's FIFO. Lookahead D = 6 records means z_k is waiting when u_k arrives (no stall for OUT >= 1024);
-//         if it isn't, the stream simply waits (no data is lost or reordered).
-//   m_* : OUT/LANES words of y (LANES lanes of ACCW-bit partial sums) and the linear's e_z: the cross-slice sum
-//         and stage e (out_conv) come after this unit. lowrank_linear wraps it with out_conv for one slice.
+//   q_* : the quantized input vector from x_feed (stage a, shared by all slices): IN/PL beats of PL lanes, with the
+//         linear's shape on every beat and the vector's e_z on the last
+//   w_* : the weight words of hw/golden/packer.py (512 bits each), per linear:
+//           V by rows:  Rs rows of IN/LANES words              -> z_k, kept in the lane memory (Rs values, nothing else)
+//           U by rows:  OUT/NG steps of C = ceil(Rs/GL) words. A step computes NG = 16 outputs, one per group of GL = 32
+//                       lanes; its word c holds ranks GL*c .. GL*c+GL-1 of those 16 rows (padding after rank Rs-1)
+//   m_* : NG outputs per beat (partial sums over this slice's ranks, YW bits), in order, and the linear's e_z. The
+//         cross-slice sum and stage e (slice_reduce, out_conv) come after this unit.
 //
-// Overlap: the x buffer is a ping-pong pair. While one half feeds the current linear's V rows, stage a fills the
-// other half with the next vector, so back-to-back linears stream with no gap (measured 0 cycles; a single buffer
-// left a 50-164 cycle hole per linear). A half is released when the last V row of its linear has been read.
-// e_z values travel in a 4-deep FIFO alongside.
-// Shapes: IN, OUT, RS are the maxima (buffer sizes). Each x vector carries its linear's shape, held on all its
-// beats: x_wxl = IN/LANES - 1, x_wol = OUT/LANES - 1, x_rsl = RS - 1 (this slice's rank count), so one slice runs
-// all seven linears of a layer back to back. The shape travels with the x half (ping-pong) and is latched when the
-// linear's first record starts; OUT words leave with their e_z. Requires RS >= D and IN, OUT multiples of LANES.
-// Latency / II: see hw/PROGRESS.md (measured by tb/lowrank_linear). Weight stream: 1 word per cycle sustained.
+// No barrier between V and U: a U word starts as soon as the z values it reads are there, so only the last few ranks'
+// z latency can show up as a wait (C < 13 cycles). The next linear's V rows follow the last U word directly.
+// Lane memory (LUTRAM, one read port): the low XW bits of everything the tree's lanes can read, x words and z rows, so the
+// tree needs no x / z choice. Per bank of PL lanes: [x half 0 | x half 1 | z rows], and 32 entries hold it all for
+// Rs <= 256 (8 slices). The x halves are a ping-pong pair: while one feeds the current linear's V rows, the other is
+// filled with the next vector; a half is released when the last V row of its linear has been read. The z values are
+// collected into rows of GL, then a row is written to all banks at once (x beats wait for that cycle). The high bits of
+// the z values are the same in every group, so they are stored once.
+// Shapes: IN, OUT, RS are the maxima (buffer sizes). q_cfg = {IN/LANES - 1, OUT/LANES - 1, Rs - 1} of the vector's linear,
+// so one slice runs all seven linears of a layer back to back. IN, OUT multiples of LANES.
 module lowrank_slice #(
     parameter int IN    = 2048,
     parameter int OUT   = 1024,
     parameter int RS    = 640,
-    parameter int D     = 6,
     parameter int LANES = 512,
+    parameter int GL    = 32,         // lanes per group = z values per U word
     parameter int XW    = 16,
-    parameter int GROUP = 0,          // stage-a exponent group (golden Fmt.group): 0 = whole vector (F16), 32 (F8X)
     parameter int DZ    = 0,
     parameter int SHW   = 1,
     parameter int ZW    = 30,
-    parameter int ACCW  = 40,
+    parameter int YW    = 40,
     parameter int PL    = 32,
     parameter int EW    = 12
 ) (
     input  logic                    clk,
     input  logic                    rst_n,
-    input  logic                    x_valid,
-    output logic                    x_ready,
-    input  logic [PL*16-1:0]        x_x,
-    input  logic [PL*16-1:0]        x_sp,
-    input  logic [(IN/LANES > 1 ? $clog2(IN/LANES) : 1)-1:0]   x_wxl,
-    input  logic [(OUT/LANES > 1 ? $clog2(OUT/LANES) : 1)-1:0] x_wol,
-    input  logic [$clog2(RS + D + 1)-1:0] x_rsl,
+    input  logic                    q_valid,
+    output logic                    q_ready,
+    input  logic [PL*XW-1:0]        q_q,
+    input  logic [SHW-1:0]          q_sh,
+    input  logic                    q_last,
+    input  logic signed [EW-1:0]    q_ez,
+    input  logic [(IN/LANES > 1 ? $clog2(IN/LANES) : 1) + (OUT/LANES > 1 ? $clog2(OUT/LANES) : 1) + $clog2(RS) - 1:0] q_cfg,
     input  logic                    w_valid,
     output logic                    w_ready,
     input  logic [LANES-1:0]        w_data,
     output logic                    m_valid,
     input  logic                    m_ready,
-    output logic [LANES*ACCW-1:0]   m_y,
+    output logic [(LANES/GL)*YW-1:0] m_y,
     output logic signed [EW-1:0]    m_ez
 );
-    localparam int GT   = (GROUP == 0) ? LANES : GROUP;   // U1 shift group
-    localparam int NG   = LANES / GT;
+    localparam int NG   = LANES / GL;                      // outputs per beat
     localparam int NWX  = IN / LANES;                      // words per V row
-    localparam int NWO  = OUT / LANES;                     // words per U column
+    localparam int NWO  = OUT / LANES;
     localparam int SPW  = LANES / PL;                      // stage-a beats per x word
     localparam int NB   = IN / PL;
-    localparam int BPGT = GT / PL;                         // stage-a beats per U1 group
-    localparam int TW   = $clog2(RS + D + 1);
+    localparam int TW   = $clog2(RS);                      // rank index
+    localparam int LGG  = $clog2(GL);
+    localparam int ZC   = (RS + GL - 1) / GL;              // z rows = words of a U step
+    localparam int CHW  = $clog2(ZC + 1);
+    localparam int MD   = 1 << $clog2(2 * NWX + ZC);       // lane memory depth
+    localparam int MAW  = $clog2(MD);
+    localparam int HW   = ZW - XW;
     localparam int XWW  = (NWX > 1) ? $clog2(NWX) : 1;
     localparam int OWW  = (NWO > 1) ? $clog2(NWO) : 1;
+    localparam int OBW  = OWW + LGG;                       // output beat: OUT/NG = (OUT/LANES) * GL
     localparam int BW   = $clog2(NB + 1);
     localparam int IWB  = $clog2(2 * NB);
-    localparam int XBW  = $clog2(2 * NWX);
     localparam int CFW  = XWW + OWW + TW;                  // shape: {wxl, wol, rsl}
 
     initial begin
-        assert (RS >= D) else $error("lowrank_slice: RS must be >= D");
         assert (IN % LANES == 0 && OUT % LANES == 0) else $error("lowrank_slice: IN, OUT must be multiples of LANES");
-        assert (GT % PL == 0) else $error("lowrank_slice: the U1 group must be a multiple of PL");
+        assert (RS > GL && GL == PL) else $error("lowrank_slice: unsupported parameters");
     end
 
-    // ---------------------------------------------------------------- stage a -> x buffer
-    logic                 qa_valid, qa_ready, qa_last;
-    logic [PL*XW-1:0]     qa_q;
-    logic [SHW-1:0]       qa_sh;
-    logic signed [EW-1:0] qa_ez;
-
-    logic [BW-1:0]  xb, xnb;            // x beat counter, beats in this vector
-    logic           cf_push, cf_rdy, cf_v;
-    logic [CFW-1:0] cf_head;
-    logic [2:0]     cf_cnt;
-    assign xnb     = BW'((32'(x_wxl) + 1) * SPW);
-    assign cf_push = x_valid && x_ready && xb == '0;
-    always_ff @(posedge clk)
-        if (!rst_n) xb <= '0;
-        else if (x_valid && x_ready) xb <= (xb == xnb - BW'(1)) ? '0 : xb + BW'(1);
-
-    sync_fifo #(.W(CFW), .DEPTH(4)) u_cfg (
-        .clk, .rst_n, .s_valid(cf_push), .s_ready(cf_rdy), .s_data({x_wxl, x_wol, x_rsl}),
-        .m_valid(cf_v), .m_ready(qa_valid && qa_ready && qa_last), .m_data(cf_head), .count(cf_cnt)
-    );
-
-    in_quant #(.IN(IN), .PL(PL), .XW(XW), .GROUP(GROUP), .DZ(DZ), .SHW(SHW), .EW(EW)) u_a (
-        .clk, .rst_n,
-        .s_valid(x_valid), .s_ready(x_ready), .s_x(x_x), .s_sp(x_sp), .s_nb(16'(xnb)),
-        .m_valid(qa_valid), .m_ready(qa_ready), .m_q(qa_q), .m_sh(qa_sh), .m_ez(qa_ez), .m_last(qa_last)
-    );
-
-    logic [1:0]       loaded;          // per half: holds a complete quantized vector
-    logic             wsel, rsel;      // half being written by stage a / read by the V rows
-    logic             xloaded;
+    // ---------------------------------------------------------------- x halves
+    logic [1:0]       loaded;          // per half: holds a complete vector
+    logic             wsel, rsel;      // half being written / read by the V rows
+    logic             xloaded, q_acc, ld_x;
     logic [BW-1:0]    qb;
     logic [SHW-1:0]   xsh  [2*NB];
     logic [CFW-1:0]   hcfg [2];        // shape of the vector in each half
     logic             ez_push, ez_rdy;
-    assign qa_ready = !loaded[wsel];
-    assign xloaded  = loaded[rsel];
-    assign ez_push  = qa_valid && qa_ready && qa_last;
+    logic             zr_v;            // a z row is written in this cycle
+    assign q_ready = !loaded[wsel] && !ld_x && !zr_v;
+    assign q_acc   = q_valid && q_ready;
+    assign xloaded = loaded[rsel];
+    assign ez_push = q_acc && q_last;
 
     always_ff @(posedge clk)
-        if (qa_valid && qa_ready) begin
-            xsh[IWB'(32'(wsel) * NB + 32'(qb))]  <= qa_sh;
-            if (qa_last) hcfg[wsel] <= cf_head;
+        if (q_acc) begin
+            xsh[IWB'(32'(wsel) * NB + 32'(qb))] <= q_sh;
+            if (q_last) hcfg[wsel] <= q_cfg;
         end
 
-    // ---------------------------------------------------------------- record parser
-    logic [TW-1:0]  t;
-    logic           inU;
-    logic [XWW-1:0] wv;
-    logic [OWW-1:0] wu;
+    // ---------------------------------------------------------------- weight word parser
+    logic           inU;                    // V rows, then U
+    logic [TW-1:0]  rk;                     // V: rank
+    logic [XWW-1:0] wv;                     // V: word of the row
+    logic [OBW-1:0] ob;                     // U: output beat (step)
+    logic [CHW-1:0] ch;                     // U: word of the step
 
-    // the current linear's shape: taken from its x half when its first record starts, then held to its last record
+    // the current linear's shape: taken from its x half when its first word is taken, then held to its last word
     logic           lstart;
     logic [CFW-1:0] cur_cfg, cfg;
     logic [XWW-1:0] c_wxl;
     logic [OWW-1:0] c_wol;
     logic [TW-1:0]  c_rsl;
-    assign lstart = t == '0 && wv == '0 && !inU;
+    logic [CHW-1:0] c_chl;                  // last chunk
+    assign lstart = !inU && rk == '0 && wv == '0;
     assign cfg    = lstart ? hcfg[rsel] : cur_cfg;
     assign {c_wxl, c_wol, c_rsl} = cfg;
+    assign c_chl  = CHW'(c_rsl >> LGG);
 
-    logic a_valid, a_ready, u_valid, u_ready, zf_valid, zf_ready;
-    logic signed [ZW-1:0] zf_z;
-    logic [LANES*XW-1:0]  a_x;
-    logic [NG*SHW-1:0]    a_sh;
+    logic v_acc, u_acc, v_end, u_end, t_ready, z_ok;
+    logic row_end, step_end;
+    assign row_end  = wv == c_wxl;
+    assign step_end = ch == c_chl;
+    assign w_ready  = inU ? (t_ready && z_ok) : xloaded;
+    assign v_acc    = w_valid && w_ready && !inU;
+    assign u_acc    = w_valid && w_ready && inU;
+    assign v_end    = v_acc && row_end && rk == c_rsl;
+    assign u_end    = u_acc && step_end && ob == {c_wol, LGG'(GL - 1)};
 
-    assign a_valid = w_valid && !inU && xloaded;
-    assign u_valid = w_valid && inU && zf_valid;
-    assign w_ready = inU ? (u_ready && zf_valid) : (a_ready && xloaded);
-    assign zf_ready = u_valid && u_ready && (wu == c_wol);
-
-    for (genvar s = 0; s < SPW; s++) begin : xw
-        // bank s holds beats s, s + SPW, ...: one write and one read port each (distributed RAM)
-        logic [PL*XW-1:0] xseg [2*NWX];
-        always_ff @(posedge clk)
-            if (qa_valid && qa_ready && 32'(qb) % SPW == s) xseg[XBW'(32'(wsel) * NWX + 32'(qb) / SPW)] <= qa_q;
-        assign a_x[s*PL*XW +: PL*XW] = xseg[XBW'(32'(rsel) * NWX + 32'(wv))];
+    // ---------------------------------------------------------------- z values: rows of GL, unused lanes 0
+    // zn = z values of this linear so far, zcw = rows in the lane memory. Both restart behind the last U word, long before
+    // the next linear's first z (at least LATZ cycles later), so one copy of the z rows is enough.
+    logic                 z_valid;
+    logic signed [ZW-1:0] z;
+    logic [TW-1:0]        zn;
+    logic [GL*ZW-1:0]     zrow;
+    logic [CHW-1:0]       zr_a, zcw;
+    always_ff @(posedge clk) begin
+        for (int i = 0; i < GL; i++)
+            if (z_valid && zn[LGG-1:0] == LGG'(i)) zrow[i*ZW +: ZW] <= z;
+            else if (z_valid && zn[LGG-1:0] == '0) zrow[i*ZW +: ZW] <= '0;
+        zr_a <= CHW'(zn >> LGG);
+        if (!rst_n || u_end) zn <= '0;
+        else                 zn <= zn + TW'(z_valid);
+        zr_v <= rst_n && z_valid && (zn[LGG-1:0] == '1 || zn == c_rsl);
     end
+    assign z_ok = zcw > ch;
+
+    // ---------------------------------------------------------------- lane memory
+    logic [PL*XW-1:0]    wd;                     // one write bus for all banks
+    logic [GL*HW-1:0]    wdh;
+    logic [SPW-1:0]      we;
+    logic                wez;
+    logic [MAW-1:0]      wa, ra;
+    logic [LANES*XW-1:0] a_x;
+    logic [GL*HW-1:0]    a_zh;
+    logic [NG*SHW-1:0]   a_sh;
+    always_ff @(posedge clk) begin
+        for (int i = 0; i < GL; i++) begin
+            wd[i*XW +: XW]  <= zr_v ? zrow[i*ZW +: XW] : q_q[i*XW +: XW];
+            wdh[i*HW +: HW] <= zrow[i*ZW + XW +: HW];
+        end
+        wa  <= zr_v ? MAW'(2 * NWX + 32'(zr_a)) : MAW'(32'(wsel) * NWX + 32'(qb) / SPW);
+        wez <= rst_n && zr_v;
+        for (int s = 0; s < SPW; s++) we[s] <= rst_n && (zr_v || (q_acc && 32'(qb) % SPW == s));
+    end
+    assign ra = inU ? MAW'(2 * NWX + 32'(ch)) : MAW'(32'(rsel) * NWX + 32'(wv));
+    for (genvar s = 0; s < SPW; s++) begin : bank
+        logic [PL*XW-1:0] mem [MD];
+        always_ff @(posedge clk) if (we[s]) mem[wa] <= wd;
+        assign a_x[s*PL*XW +: PL*XW] = mem[ra];
+    end
+    logic [GL*HW-1:0] zhi [MD];                  // same addresses as the banks
+    always_ff @(posedge clk) if (wez) zhi[wa] <= wdh;
+    assign a_zh = zhi[ra];
     for (genvar g = 0; g < NG; g++) begin : xg
-        assign a_sh[g*SHW +: SHW] = xsh[IWB'(32'(rsel) * NB + 32'(wv) * SPW + g * BPGT)];
+        assign a_sh[g*SHW +: SHW] = (inU || DZ == 0) ? '0 : xsh[IWB'(32'(rsel) * NB + 32'(wv) * SPW + g)];
     end
 
-    sign_addtree #(.LANES(LANES), .XW(XW), .GROUP(GT), .DZ(DZ), .SHW(SHW), .ZW(ZW)) u_b (
+    sign_addtree #(.LANES(LANES), .GL(GL), .XW(XW), .DZ(DZ), .SHW(SHW), .ZW(ZW), .YW(YW)) u_b (
         .clk, .rst_n,
-        .s_valid(a_valid), .s_ready(a_ready), .s_sign(w_data), .s_x(a_x), .s_sh(a_sh),
-        .s_last(wv == c_wxl),
-        .m_valid(zf_valid), .m_ready(zf_ready), .m_z(zf_z)
+        .s_valid(w_valid && (inU ? z_ok : xloaded)), .s_ready(t_ready), .s_u(inU), .s_last(inU ? step_end : row_end),
+        .s_sign(w_data), .s_x(a_x), .s_sh(a_sh), .s_zh(a_zh),
+        .z_valid, .z, .y_valid(m_valid), .y_ready(m_ready), .y(m_y)
     );
-
-    sign_accum #(.LANES(LANES), .ZW(ZW), .ACCW(ACCW), .NW(NWO)) u_d (
-        .clk, .rst_n,
-        .s_valid(u_valid), .s_ready(u_ready), .s_sign(w_data), .s_z(zf_z),
-        .s_first(t == TW'(D)), .s_last(t == c_rsl + TW'(D)), .s_wlast(c_wol),
-        .m_valid, .m_ready, .m_y
-    );
-
-    logic v_acc, u_acc;
-    assign v_acc = a_valid && a_ready;
-    assign u_acc = u_valid && u_ready;
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            t       <= '0;
             inU     <= 1'b0;
+            rk      <= '0;
             wv      <= '0;
-            wu      <= '0;
+            ob      <= '0;
+            ch      <= '0;
+            zcw     <= '0;
             loaded  <= '0;
+            ld_x    <= 1'b0;
             wsel    <= 1'b0;
             rsel    <= 1'b0;
             qb      <= '0;
         end else begin
-            if (qa_valid && qa_ready) begin
-                qb <= qa_last ? '0 : qb + BW'(1);
-                if (qa_last) begin
-                    loaded[wsel] <= 1'b1;
-                    wsel         <= !wsel;
-                end
+            if (q_acc) qb <= q_last ? '0 : qb + BW'(1);
+            ld_x <= q_acc && q_last;                              // the last beat is on the write bus
+            if (ld_x) begin
+                loaded[wsel] <= 1'b1;
+                wsel         <= !wsel;
             end
             if (v_acc) begin
                 if (lstart) cur_cfg <= hcfg[rsel];
-                if (wv == c_wxl) begin
-                    wv <= '0;
-                    if (t == c_rsl) begin                         // last V row read: release this half
-                        loaded[rsel] <= 1'b0;
-                        rsel         <= !rsel;
-                    end
-                    if (t >= TW'(D)) inU <= 1'b1;                 // this record also has a U column
-                    else begin
-                        t   <= t + TW'(1);
-                        inU <= !(t < c_rsl);
-                    end
-                end else begin
-                    wv <= wv + XWW'(1);
+                wv <= row_end ? '0 : wv + XWW'(1);
+                if (row_end) rk <= (rk == c_rsl) ? '0 : rk + TW'(1);
+                if (v_end) begin                                  // last V word read: release this half
+                    inU          <= 1'b1;
+                    loaded[rsel] <= 1'b0;
+                    rsel         <= !rsel;
                 end
             end
             if (u_acc) begin
-                if (wu == c_wol) begin
-                    wu <= '0;
-                    if (t == c_rsl + TW'(D)) begin
-                        t   <= '0;
-                        inU <= 1'b0;
-                    end else begin
-                        t   <= t + TW'(1);
-                        inU <= !(t < c_rsl);
-                    end
-                end else begin
-                    wu <= wu + OWW'(1);
-                end
+                ch <= step_end ? '0 : ch + CHW'(1);
+                if (step_end) ob <= u_end ? '0 : ob + OBW'(1);
+                if (u_end) inU <= 1'b0;
             end
+            zcw <= u_end ? '0 : zcw + CHW'(wez);
         end
     end
 
     // ---------------------------------------------------------------- e_z travels with the linear
-    logic [OWW-1:0] yo, ywl;
-    logic           ez_pop;
-    assign ez_pop = m_valid && m_ready && (yo == ywl);
+    logic [OBW-1:0] yo;
+    logic [OWW-1:0] ywl;
+    logic           yend, ez_pop;
+    assign yend   = yo == {ywl, LGG'(GL - 1)};
+    assign ez_pop = m_valid && m_ready && yend;
     always_ff @(posedge clk)
         if (!rst_n) yo <= '0;
-        else if (m_valid && m_ready) yo <= (yo == ywl) ? '0 : yo + OWW'(1);
+        else if (m_valid && m_ready) yo <= yend ? '0 : yo + OBW'(1);
 
     logic       ez_valid;
     logic [2:0] ez_cnt;
-    logic [XWW-1:0] unused_wxl;
-    logic [TW-1:0]  unused_rsl;
-    assign {unused_wxl, unused_rsl} = {cf_head[CFW-1 -: XWW], cf_head[TW-1:0]};
     sync_fifo #(.W(EW + OWW), .DEPTH(4)) u_ez (
         .clk, .rst_n,
-        .s_valid(ez_push), .s_ready(ez_rdy), .s_data({cf_head[TW +: OWW], qa_ez}),
+        .s_valid(ez_push), .s_ready(ez_rdy), .s_data({q_cfg[TW +: OWW], q_ez}),
         .m_valid(ez_valid), .m_ready(ez_pop), .m_data({ywl, m_ez}), .count(ez_cnt)
     );
 
-    always_ff @(posedge clk) begin
+    logic [XWW-1:0] f_wxl;
+    logic [OWW-1:0] f_wol;
+    logic [TW-1:0]  f_rsl;
+    assign {f_wxl, f_wol, f_rsl} = q_cfg;
+    always_ff @(posedge clk) if (rst_n) begin
         if (ez_push && !ez_rdy) $error("lowrank_slice: e_z FIFO overflow");
-        if (m_valid && !ez_valid) $error("lowrank_slice: y word without an e_z");
-        if (cf_push && !cf_rdy) $error("lowrank_slice: shape FIFO overflow");
-        if (ez_push && !cf_v) $error("lowrank_slice: x vector without its shape");
-        if (cf_push && (32'(x_wxl) >= NWX || 32'(x_wol) >= NWO || 32'(x_rsl) >= RS || 32'(x_rsl) + 1 < D))
-            $error("lowrank_slice: shape outside the maxima");
+        if (m_valid && !ez_valid) $error("lowrank_slice: y beat without an e_z");
+        if (q_acc && (32'(f_wxl) >= NWX || 32'(f_wol) >= NWO || 32'(f_rsl) >= RS)) $error("lowrank_slice: shape outside the maxima");
+        if (ez_push && 32'(qb) != (32'(f_wxl) + 1) * SPW - 1) $error("lowrank_slice: vector length and shape differ");
     end
-    wire unused_ok = &{1'b0, ez_cnt, cf_cnt, unused_wxl, unused_rsl};
+    wire unused_ok = &{1'b0, ez_cnt};
 endmodule

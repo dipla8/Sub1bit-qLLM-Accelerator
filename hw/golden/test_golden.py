@@ -347,7 +347,7 @@ def test_lmhead_channels_vs_fraction():
 def test_ddr_images_read_back():
     """split_blob and aux_image read back with the RTL's address arithmetic (weight_streamer, lm_pstream, lm_rfetch,
     accel_core): every record, row, scale and embedding word sits where the hardware looks for it."""
-    for n, ocn in ((1000, 7), (47872, 7), (23936 * 28, 7), (100, 2), (55, 0)):
+    for n, ocn in ((1000, 7), (48448, 7), (24224 * 28, 7), (12176 * 28, 0), (100, 2), (55, 0)):
         blob = IM.split_blob(range(n), ocn)
         ndd = n - (n // ocn if ocn else 0)
         d, o = iter(blob[:ndd]), iter(blob[ndd:])
@@ -357,20 +357,22 @@ def test_ddr_images_read_back():
     sp = {"w4": rng.integers(0, 256, (nv, 1024), dtype=np.uint8), "a": rng.integers(1, 256, nv).astype(np.uint8),
           "sbits": rng.integers(0, 65536, nv).astype(np.uint16), "w8": rng.integers(-127, 128, (nv, 2048)).astype(np.int8)}
     emb = rng.integers(0, 65536, (nv, 2048)).astype(np.uint16)
-    pb, rb, tb = AG.aux_bases(nv, base)
     word = lambda x: int.from_bytes(np.ascontiguousarray(x).tobytes(), "little")  # noqa: E731
-    size = 0
-    for c in range(4):
-        img = AG.aux_image(c, base, emb, sp, 1.0 / 1e6 ** (np.arange(0, 128, 2) / 128), 16)
-        size += len(img)
-        for r in (c, c + 4 * 63, c + 4 * 64, nv - 4 + c):
-            g, i = divmod(r // 4, 64)
-            assert img[pb + 1025 * g] >> (8 * i) & 255 == sp["a"][r]
-            assert img[pb + 1025 * g + 1 + 16 * i + 15] == word(sp["w4"][r][960:])
-            assert img[rb + 33 * (r >> 2)] == sp["sbits"][r] and img[rb + 33 * (r >> 2) + 32] == word(sp["w8"][r][1984:])
-        if c == 0:
-            assert all(img[tb + 64 * r + 3] == word(emb[r][96:128]) for r in (0, 1, nv - 1))
-    assert size == nv * (16 + 33 + 64) + 4 * 5 + 16 * 4, "regions overlap"
+    for nch in (4, 8):                                   # memory channels = lm_head units
+        pb, rb, tb = AG.aux_bases(nv, base, nch)
+        size, lg = 0, nch.bit_length() - 1
+        for c in range(nch):
+            img = AG.aux_image(c, base, emb, sp, 1.0 / 1e6 ** (np.arange(0, 128, 2) / 128), 16, None, nch)
+            size += len(img)
+            for r in (c, c + nch * 63, c + nch * 64, nv - nch + c):
+                g, i = divmod(r // nch, 64)
+                assert img[pb + 1025 * g] >> (8 * i) & 255 == sp["a"][r]
+                assert img[pb + 1025 * g + 1 + 16 * i + 15] == word(sp["w4"][r][960:])
+                assert img[rb + 33 * (r >> lg)] == sp["sbits"][r] and img[rb + 33 * (r >> lg) + 32] == word(sp["w8"][r][1984:])
+            if c == 0:
+                assert all(img[tb + 64 * r + 3] == word(emb[r][96:128]) for r in (0, 1, nv - 1))
+        assert size == nv * (16 + 33 + 64) + nch * -(-(nv // nch) // 64) + 16 * 4, "regions overlap"
+
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

@@ -1,5 +1,8 @@
 # How the RTL was pipelined for 300 MHz
 
+> Since 2026-12-30 `sign_accum` no longer exists: U is read by rows on the shared `sign_addtree`, and one `x_feed` replaces
+> the `in_quant` in every slice. The numbers for those blocks below are from before; the current ones are in `PROGRESS.md`.
+
 Draft, 2026-12-26. Target: Alveo U250 (`xcu250-figd2104-2L-e`), 300 MHz, so 3.333 ns per cycle.
 
 ## Summary

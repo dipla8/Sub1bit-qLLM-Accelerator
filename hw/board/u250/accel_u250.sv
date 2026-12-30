@@ -152,7 +152,7 @@ module accel_u250 #(
     output logic        interrupt
     /* verilator lint_on SYMRSVDWORD */
 );
-    accel_axi #(.NL(NL), .NV(NV), .K(64), .PMAX(PMAX), .AW(AW), .WPL(23936), .KVBASE(KVBASE),
+    accel_axi #(.NL(NL), .NV(NV), .K(64), .PMAX(PMAX), .AW(AW), .WPL(24224), .KVBASE(KVBASE),
                 .AUXBASE(AUXBASE), .OCN(OCN)) u_kernel (
         .clk(ap_clk), .rst_n(ap_rst_n), .interrupt,
         .s_axi_awvalid(s_axi_control_awvalid),

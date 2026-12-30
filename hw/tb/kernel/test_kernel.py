@@ -25,7 +25,7 @@ R = [NL * 576, NL * 640, NL * 128 + 64, NL * 8]
 NPW = sum(R)
 PO, OO = NPW, NPW + PMAX // 16
 LOW = ("ld", "s_axi_awvalid", "s_axi_wvalid", "s_axi_bready", "s_axi_arvalid", "s_axi_rready")
-WPL = 23936                                          # weight words per layer and bank
+WPL = 24224                                          # weight words per layer and bank
 _M = {}
 
 

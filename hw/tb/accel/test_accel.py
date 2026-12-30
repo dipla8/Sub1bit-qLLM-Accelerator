@@ -1,5 +1,5 @@
 """O5 end-to-end: prompt ids in, generated ids out, the whole accelerator (token loop, embedding fetch, RoPE fetch,
-layer engine on 4 slices with the KV cache in DDR, final norm, V4 lm_head) against golden/accel_golden.generate on
+layer engine on NCH slices with the KV cache in DDR, final norm, V4 lm_head) against golden/accel_golden.generate on
 the reduced model (real layers 0 and 1, NV-token vocabulary). Bit-exact: every generated id must match, and so must
 the lm_head input of every generated token (the engine's f_* port, 2048 bf16 lanes, watched inside the core)."""
 import json
@@ -20,6 +20,7 @@ import layer_golden as LG  # noqa: E402
 
 NL, NV, K, PMAX, KVBASE, AUXBASE = 2, 1152, 64, 64, 49152, 65536    # 288 rows per channel: 4 groups + a half
 OCN = int(os.environ.get("OCN", "7"))
+NCH = int(os.environ.get("NCH", "4"))                               # slices = lm_head units = memory channels
 BW = int(os.environ.get("BW", "1000"))
 LOW = ("ld", "ws_run", "ws_load", "start", "p_valid", "o_ready", "pw_valid")
 
@@ -28,9 +29,9 @@ async def setup(dut, Ws, g, emb, sp):
     await start(dut, LOW)
     d = Path(os.environ["IMGDIR"])
     d.mkdir(parents=True, exist_ok=True)
-    for c in range(4):
-        img = dict(enumerate(images.split_blob(images.weight_blob(Ws, c), OCN)))
-        AG.aux_image(c, AUXBASE, emb, sp, g["inv_freq"], PMAX, img)
+    for c in range(NCH):
+        img = dict(enumerate(images.split_blob(images.weight_blob(Ws, c, NCH), OCN)))
+        AG.aux_image(c, AUXBASE, emb, sp, g["inv_freq"], PMAX, img, NCH)
         images.write_hex(d / f"ddr{c}.hex", img)
     dut.ld.value = 1
     await RisingEdge(dut.clk)
@@ -78,7 +79,7 @@ async def generate_tokens(dut):
     max_new, eos = 3, (1 << 18) - 1
     hexp = []
     exp = AG.generate(Ws, g["final_norm"], g["inv_freq"], emb, sp, prompt, max_new, eos, K, PMAX, LG.G.FORMATS["F16"],
-                      trace=hexp)
+                      trace=hexp, nch=NCH)
     dut._log.info(f"prompt {prompt} (vocab ids {S[prompt].tolist()}), golden generates {exp} ({S[exp].tolist()})")
     await setup(dut, Ws, g, emb, sp)
 
@@ -114,8 +115,8 @@ async def generate_tokens(dut):
         await RisingEdge(dut.clk)
     assert not int(dut.busy.value), "still busy after the last id"
     rd = int(dut.st_rd.value)
-    words = [[(rd >> (32 * (3 * c + k))) & 0xFFFFFFFF for k in range(3)] for c in range(4)]
-    res = {"bw_words_per_cycle": BW / 1000, "vocab": NV, "on_chip_every": OCN, "prompt": prompt, "generated": ids, "cycles_at_output": times,
+    words = [[(rd >> (32 * (3 * c + k))) & 0xFFFFFFFF for k in range(3)] for c in range(NCH)]
+    res = {"bw_words_per_cycle": BW / 1000, "vocab": NV, "on_chip_every": OCN, "slices_and_lm_units": NCH, "prompt": prompt, "generated": ids, "cycles_at_output": times,
            "ddr_words_per_channel_weights_kv_aux": words}
-    (DATA / f"o5_run_bw{BW}{'' if OCN == 7 else f'_ocn{OCN}'}.json").write_text(json.dumps(res, indent=1), encoding="utf-8", newline="\n")
+    (DATA / f"o5_run_bw{BW}{'' if OCN == 7 else f'_ocn{OCN}'}{'' if NCH == 4 else f'_nch{NCH}'}.json").write_text(json.dumps(res, indent=1), encoding="utf-8", newline="\n")
     dut._log.info(f"ids {ids} at cycles {times}; DDR words (weights, kv, aux) {words}")

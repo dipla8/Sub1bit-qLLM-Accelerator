@@ -1,6 +1,6 @@
 """Memory images for the RTL layer engine (rtl/decoder_layer.sv) and the accelerator top, generated from the golden
 layer data. They use the layout the RTL reads, so they are the reference for that layout:
-  weight_blob  channel c's weight records: slot 0 .. n-1, linears q k v o gate up down, packer.pack_linear over the
+  weight_blob  slice c's weight words: slot 0 .. n-1, linears q k v o gate up down, packer.pack_linear over the
                slice's rank range (packer.slice_ranges(R)[c]); rtl/weight_streamer.sv loops over it
   split_blob   the same words in the DDR order of a weight_streamer with on-chip weights (OCN > 0)
   kv_image     channel c's int8 KV cache (rtl/kv_cache.sv layout: per (slot, local head) region, blocks of 16 tokens
@@ -25,16 +25,16 @@ def pack8(vals):
     return int.from_bytes((np.asarray(vals, np.int64) & 0xFF).astype(np.uint8).tobytes(), "little")
 
 
-def words_per_layer(W, c=0):
-    return sum(len(P.slice_ranges(W[n]["R"])[c]) * (W[n]["IN"] + W[n]["OUT"]) // P.WORD_BITS for n in LG.LINS)
+def words_per_layer(W, c=0, ns=NS):
+    return sum(P.n_words(W[n]["IN"], W[n]["OUT"], len(P.slice_ranges(W[n]["R"], ns)[c])) for n in LG.LINS)
 
 
-def weight_blob(Ws, c):
+def weight_blob(Ws, c, ns=NS):
     words = []
     for W in Ws:
         for n in LG.LINS:
             Wl = W[n]
-            words += [P.word_to_int(w) for w in P.pack_linear(Wl["V"], Wl["U"], P.slice_ranges(Wl["R"])[c])]
+            words += [P.word_to_int(w) for w in P.pack_linear(Wl["V"], Wl["U"], P.slice_ranges(Wl["R"], ns)[c])]
     return words
 
 

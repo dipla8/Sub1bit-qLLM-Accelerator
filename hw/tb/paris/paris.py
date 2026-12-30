@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 RTL = HERE.parents[1] / "rtl"
 WORK = Path(os.environ.get("PARIS_WORK", Path.home() / "hwbuild" / "paris"))
-CORE = ("bf16_pkg addtree_pipe sync_fifo sign_addtree sign_accum in_quant out_conv lowrank_slice slice_reduce rmsnorm "
+CORE = ("bf16_pkg addtree_pipe sync_fifo sign_addtree in_quant out_conv x_feed lowrank_slice slice_reduce rmsnorm "
         "rope fwht ew_bf16 attn_head kv_cache bram_sdp buf_reader decoder_layer uram_sdp weight_streamer embed_fetch "
         "token_loop token_ctrl row_dot stream_topk exact_max v4_lmhead lm_head rope_fetch rd_share lm_pstream "
         "lm_rfetch accel_core").split()
@@ -110,13 +110,13 @@ class Text:
 def prepare_model(ck, path):
     st = Path(path).stat()
     src = hashlib.sha256((HERE / "model_data.py").read_bytes()).hexdigest()
-    key = hashlib.sha256(f"{Path(path).resolve()} {st.st_size} {st.st_mtime_ns} {src}".encode()).hexdigest()[:12]
+    key = hashlib.sha256(f"{Path(path).resolve()} {st.st_size} {st.st_mtime_ns} {src} {M.NCH}".encode()).hexdigest()[:12]
     out = WORK / f"model_{key}"
     s = Step("Weights -> DDR contents")
     if (out / "ok").exists():
         s.done("ready (from the last run)")
         return out
-    need = ck.nl * M.WPL * 256 + ck.nv * 7200
+    need = ck.nl * M.WPL * 64 * M.NCH + ck.nv * 7200
     if shutil.disk_usage(WORK).free < 1.2 * need:
         die(f"{need / 1e9:.1f} GB of free disk space needed in {WORK}")
     out.mkdir(parents=True, exist_ok=True)
@@ -161,8 +161,8 @@ def software_run(ck, data, ids, txt, sentence=False, extra=0):
 def build(nl, nv):
     files = [RTL / f"{n}.sv" for n in CORE] + [HERE / "ddr_file.sv", HERE / "paris_tb.sv", HERE / "sim.cpp"]
     ver = subprocess.run(["verilator", "--version"], capture_output=True, text=True, check=False).stdout
-    key = hashlib.sha256(b"".join(f.read_bytes() for f in files) + f"{nl} {nv} {VFLAGS} {ver}".encode()).hexdigest()
-    out = WORK / f"sim_{nl}_{nv}"
+    key = hashlib.sha256(b"".join(f.read_bytes() for f in files) + f"{nl} {nv} {M.NCH} {VFLAGS} {ver}".encode()).hexdigest()
+    out = WORK / f"sim_{nl}_{nv}_{M.NCH}"
     s = Step("Simulator (Verilator)")
     exe = out / "Vparis_tb"
     if exe.exists() and (out / "key").exists() and (out / "key").read_text() == key:
@@ -171,10 +171,11 @@ def build(nl, nv):
     live("Simulator (Verilator) ... compiling, takes some minutes")
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    (out / "cfg.h").write_text(f"enum : long {{ NL = {nl}, NV = {nv}, PMAX = {M.PMAX}, WPL = {M.WPL}, KVBASE = 1 << 20, AUXBASE = 1 << 21 }};\n")
+    (out / "cfg.h").write_text(f"enum : long {{ NL = {nl}, NV = {nv}, PMAX = {M.PMAX}, WPL = {M.WPL}, NCH = {M.NCH}, KVBASE = 1 << 20, AUXBASE = 1 << 21 }};\n")
     with open(out / "build.log", "w") as log:
         r = subprocess.run(["verilator", "--cc", "--exe", "--build", "-j", str(min(4, os.cpu_count() or 1)), "--top-module",
-                            "paris_tb", f"-GNL={nl}", f"-GNV={nv}", f"-GPMAX={M.PMAX}", *VFLAGS, "-Wno-fatal", "-Wno-WIDTH",
+                            "paris_tb", f"-GNL={nl}", f"-GNV={nv}", f"-GPMAX={M.PMAX}",
+                            f"-GNCH={M.NCH}", f"-GWPL={M.WPL}", f"-GOCN={M.OCN}", f"-GBWN={755 if M.NCH == 4 else 1000}", *VFLAGS, "-Wno-fatal", "-Wno-WIDTH",
                             "--Mdir", str(out), "-CFLAGS", f"-O2 -march=native -I{out}", *map(str, files)],
                            stdout=log, stderr=subprocess.STDOUT, check=False)
     if r.returncode or not exe.exists():
@@ -207,7 +208,7 @@ def simulate(exe, data, ids, want, sw, txt, nl, results, args):
         t = ["systemd-inhibit", "--what=sleep:idle", "--who=paris", "--why=RTL simulation", "--mode=block"]
         if subprocess.run([*t, "true"], capture_output=True, check=False).returncode == 0:
             cmd = t + cmd
-    total = (plen + len(want) - 1) * nl * 29500 + len(want) * (30000 + args.nv * 6) + 130000      # cycles, estimated
+    total = (plen + len(want) - 1) * nl * (29500 if M.NCH == 4 else 14500) + len(want) * (10000 + args.nv * 24 // M.NCH) + 130000   # cycles, estimated
     w = max(len(n) for n in names + ["token"]) + 2
     say(f"\n  {'token':<{w}} {'layers':>7} {'cycles':>11} {'at ' + str(MHZ) + ' MHz':>12}   compared with the software model")
     say("  " + "-" * (w + 68))
@@ -300,7 +301,7 @@ def simulate(exe, data, ids, want, sw, txt, nl, results, args):
         say(f"\n  {cyc:,} cycles = {cyc / MHZ / 1000:.1f} ms on the board at {MHZ} MHz; simulated in {dur(time.time() - t0)}")
     say(f"  RESULT: {'PASS, hardware and software agree in every layer and every token' if ok else 'FAIL'}")
     (results / "result.json").write_text(json.dumps({
-        "checkpoint": str(args.checkpoint), "prompt": txt.text(ids), "prompt_ids": ids, "generated_ids": got, "generated": word,
+        "checkpoint": str(args.checkpoint), "slices_and_lm_units": M.NCH, "prompt": txt.text(ids), "prompt_ids": ids, "generated_ids": got, "generated": word,
         "software_ids": want, "pass": ok, "cycles": cyc, "tokens": tokens, "top": (pick or {}).get("cand", [])[:10],
         "first_difference": first}, indent=1))
     return ok

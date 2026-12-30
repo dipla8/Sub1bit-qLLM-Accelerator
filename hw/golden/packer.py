@@ -1,13 +1,12 @@
-"""G4: weight record packer / unpacker for one low-rank sign linear (one slice = one contiguous rank range).
+"""G4: weight packer / unpacker for one low-rank sign linear (one slice = one contiguous rank range of Rs ranks).
 
-Stream layout (PROGRESS.md conventions):
+Stream layout (read by rtl/lowrank_slice.sv):
   * 512-bit words; bit i of a word = element i (LSB = lowest index); sign bit 1 = -1, 0 = +1.
-  * Record t (t = 0 .. Rs+D-1) = [V row r0+t  (IN bits)  if t < Rs] ++ [U column r0+t-D  (OUT bits)  if t >= D].
-    So V rows run D records ahead of U columns, and z_k is ready before u_k arrives. IN and OUT are
-    multiples of 512 for every Qwen3 shape, so every word is fully used: no padding anywhere.
-  * D = 6 (fixed, LOOKAHEAD_D below). U1 needs 12 cycles from a row's last word to its z. The tightest spot is the
-    U-only tail: after the last V row come 1 + D*OUT/512 word slots before z_last is needed, so D*OUT/512 >= 11.
-    k/v (OUT 1024) need D >= 6; D = 4 measurably stalled the stream 3 cycles per k/v linear in tb/lowrank_linear.
+  * First V by rows: Rs rows of IN/512 words. Then U, also by rows: OUT/16 steps of C = ceil(Rs/32) words. Step b
+    holds outputs 16b .. 16b+15, one per group of 32 bits; word c of the step holds their ranks 32c .. 32c+31
+    (bit 32g+i = U[16b+g, 32c+i]).
+  * U rows are padded with +1 to a multiple of 32 ranks (the hardware adds 0 there). V needs no padding: IN is a multiple
+    of 512 for every Qwen3 shape. A layer of Qwen3-1.7B takes 24,224 words per slice with 4 slices, 1.2% of it padding.
 
 Words are numpy uint8 arrays of shape (n_words, 64), byte j bit b = element 8j+b (little-endian),
 which is also what int.from_bytes(word, "little") turns into the RTL's 512-bit vector.
@@ -22,7 +21,8 @@ import numpy as np
 
 WORD_BITS = 512
 WORD_BYTES = WORD_BITS // 8
-LOOKAHEAD_D = 6
+GL = 32                      # ranks per group of a U word
+NG = WORD_BITS // GL         # outputs per U step
 
 
 def _bits(signs):
@@ -32,52 +32,32 @@ def _bits(signs):
     return np.packbits(signs == -1, axis=1, bitorder="little")
 
 
-def pack_linear(V, U, ranks=None, D=LOOKAHEAD_D):
+def n_words(IN, OUT, Rs):
+    """Words of one linear in one slice's stream."""
+    return Rs * IN // WORD_BITS + OUT // NG * -(-Rs // GL)
+
+
+def pack_linear(V, U, ranks=None):
     """V (R, IN) ±1, U (OUT, R) ±1 -> word stream (n_words, 64) uint8 for the rank range `ranks` (default all)."""
     R, IN = V.shape
     OUT = U.shape[0]
     assert U.shape[1] == R and IN % WORD_BITS == 0 and OUT % WORD_BITS == 0, (IN, OUT)
     ranks = np.arange(R) if ranks is None else np.asarray(ranks)
-    vb = _bits(V[ranks])          # (Rs, IN/8)
-    ub = _bits(U[:, ranks].T)     # (Rs, OUT/8)
-    Rs = len(ranks)
-    parts = []
-    for t in range(Rs + D):
-        if t < Rs:
-            parts.append(vb[t])
-        if t >= D:
-            parts.append(ub[t - D])
-    stream = np.concatenate(parts).reshape(-1, WORD_BYTES)
-    assert stream.shape[0] * WORD_BITS == Rs * (IN + OUT), "padding crept in"
-    return stream
+    Rs, C = len(ranks), -(-len(ranks) // GL)
+    up = np.ones((OUT, C * GL), np.int8)
+    up[:, :Rs] = U[:, ranks]
+    ub = _bits(up).reshape(OUT // NG, NG, C, GL // 8).transpose(0, 2, 1, 3)     # step, word, group, bytes
+    return np.concatenate([_bits(V[ranks]).reshape(-1, WORD_BYTES), ub.reshape(-1, WORD_BYTES)])
 
 
-def unpack_linear(words, IN, OUT, Rs, D=LOOKAHEAD_D):
+def unpack_linear(words, IN, OUT, Rs):
     """Inverse of pack_linear: words -> V (Rs, IN) ±1 int8, U (OUT, Rs) ±1 int8."""
-    flat = np.asarray(words, np.uint8).reshape(-1)
-    V = np.empty((Rs, IN), np.int8)
-    Ut = np.empty((Rs, OUT), np.int8)
-    pos = 0
-    for t in range(Rs + D):
-        if t < Rs:
-            V[t] = 1 - 2 * np.unpackbits(flat[pos:pos + IN // 8], bitorder="little").astype(np.int8)
-            pos += IN // 8
-        if t >= D:
-            Ut[t - D] = 1 - 2 * np.unpackbits(flat[pos:pos + OUT // 8], bitorder="little").astype(np.int8)
-            pos += OUT // 8
-    assert pos == flat.size
-    return V, np.ascontiguousarray(Ut.T)
-
-
-def word_kinds(IN, OUT, Rs, D=LOOKAHEAD_D):
-    """Per word: ('V', rank, word index in row) or ('U', rank, word index in column). The RTL record parser's schedule."""
-    kinds = []
-    for t in range(Rs + D):
-        if t < Rs:
-            kinds += [("V", t, w) for w in range(IN // WORD_BITS)]
-        if t >= D:
-            kinds += [("U", t - D, w) for w in range(OUT // WORD_BITS)]
-    return kinds
+    words = np.asarray(words, np.uint8).reshape(-1, WORD_BYTES)
+    assert len(words) == n_words(IN, OUT, Rs)
+    signs = lambda b: 1 - 2 * np.unpackbits(b, axis=1, bitorder="little").astype(np.int8)  # noqa: E731
+    nv, C = Rs * IN // WORD_BITS, -(-Rs // GL)
+    ub = words[nv:].reshape(OUT // NG, C, NG, GL // 8).transpose(0, 2, 1, 3).reshape(OUT, C * GL // 8)
+    return signs(words[:nv].reshape(Rs, IN // 8)), np.ascontiguousarray(signs(ub)[:, :Rs])
 
 
 def slice_ranges(R, n_slices=4):
@@ -129,7 +109,7 @@ def _selftest(data_dir=None):
         w = pack_linear(V, U)
         V2, U2 = unpack_linear(w, IN, OUT, R)
         assert np.array_equal(V, V2) and np.array_equal(U, U2)
-        assert len(word_kinds(IN, OUT, R)) == w.shape[0]
+        assert n_words(IN, OUT, R) == w.shape[0]
         # bit convention: element 0 of V row 0 is bit 0 of word 0
         assert (w[0, 0] & 1) == (V[0, 0] == -1)
         assert signs_to_int(V[0, :512]) == word_to_int(w[0])

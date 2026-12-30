@@ -1,6 +1,6 @@
 # HDL status board: what exists, how far it is verified, and how much I trust it
 
-Last updated: **2026-12-27** (4-channel lm_head, on-chip weights; other rows as of 2026-12-14). `PROGRESS.md` is the plan and the dated log; this file is the one-page answer to
+Last updated: **2026-12-30** (U by rows, 8 slices + 8 lm_head units as an option; other rows as of 2026-12-14 to 27). `PROGRESS.md` is the plan and the dated log; this file is the one-page answer to
 "what is built, what is proven, and what could still bite". Update it whenever a test, mutant or synthesis result
 changes something (see "How to update" at the end).
 
@@ -15,8 +15,8 @@ changes something (see "How to update" at the end).
   It does **not** yet mean that the design is accurate enough as a model (no perplexity through the bit-exact
   chain), that it meets timing, or that it fits.
 - **Biggest unknowns, in the order I'd worry about them:**
-  1. **Placement and routing (not run yet).** Each block meets 300 MHz on its own (`PIPELINING.md`), but 4 slices spread over 4 SLRs, 512-lane adder trees, and the slice
-     exchange crossing dies at 300 MHz are untested. Every performance number assumes 300 MHz.
+  1. **Placement and routing (not run yet).** Each block meets 300 MHz on its own (`PIPELINING.md`), but the slices spread over the dies, 512-lane adder trees, and the x and y
+     buses crossing dies at 300 MHz are untested. Every performance number assumes 300 MHz.
   2. **The weight supply.** The lm_head now runs on all 4 channels (2.7 ms per token instead of 10.8), so the layers
      are half of the time again. Every 7th weight word comes from UltraRAM, which takes 60% of the U250's URAM: placing
      192 of them per slice next to the slice is a new placement risk.
@@ -42,13 +42,13 @@ Confidence = my judgement that the unit will work as intended on the board once 
 |---|---|---|---|---|---|---|---|---|
 | `sync_fifo` | FIFO used everywhere | ✅ | ✅ (through every test) | ✅ | 1 ✅ | ⬜ | H | plain array; the 128 × 512-bit return FIFOs in `axi_bridge` (13 of them) must land in BRAM/URAM: check in synthesis |
 | `addtree_pipe` | pipelined adder tree | ✅ | ✅ (U1) | ✅ | 1 ✅ | ⬜ | H | |
-| `sign_addtree` (U1) | ±x adder tree, group shifts, z FIFO | ✅ | ✅ F16 + F8X, real vectors | ✅ | 4 ✅ | ⬜ | H | 512 lanes per cycle is the timing hot spot |
-| `sign_accum` (U2) | per-lane y += ±z | ✅ | ✅ NW 1/2/4/12/19 | ✅ | 5 ✅ | ⬜ | H | 40-bit accumulators; fine |
+| `sign_addtree` (U1) | the one 512-lane tree for V·x and for U·z (16 output rows at once) | ✅ | ✅ F16 + F8X, random vectors | ✅ | 7 ✅ | ✅ +2.11 ns, 17.4k LUTs | H | 512 lanes per cycle is the placement hot spot |
+| `x_feed` (U3) | stage a once for all slices, x sent to each over 3 registers + a FIFO | ✅ | ✅ (via U4) | ✅ | 2 ✅ | ✅ | H | replaces one `in_quant` per slice |
 | `in_quant` (U3a) | bf16 → int lanes (stage a) | ✅ | ✅ F16 + F8X | ✅ | 1 ✅ | ⬜ | H | Assertion bug fixed 2026-12-03 (GROUP = 0) |
 | `out_conv` (U3e) | y·s_post → bf16 (stage e) | ✅ | ✅ | ✅ | ⬜ | ⬜ | H | no mutant of its own yet; the L7 bit-exactness covers it |
-| `lowrank_slice` (U4) | one slice of the fused rank-1 engine | ✅ | ✅ (via U4) | ✅ ×4 in L7 | (via U1/U2) | ⬜ | H | |
+| `lowrank_slice` (U4) | one slice: V by rows, then U by rows; x and z share one lane memory | ✅ | ✅ (via U4) | ✅ ×4 and ×8 in L7 | 3 ✅ | ✅ | H | since 2026-12-30; `sign_accum` (U2) is gone |
 | `lowrank_linear` (U4) | single-slice wrapper | ✅ | ✅ k_proj full rank, down_proj slice | ➖ | ➖ | ➖ | H | test wrapper only; the integrated design uses 4 × `lowrank_slice` + `slice_reduce` |
-| `slice_reduce` (L6) | sum of the 4 slices' partial y | ✅ | ✅ | ✅ | 1 ✅ | ⬜ | H | the SLR-crossing point: timing risk, not logic |
+| `slice_reduce` (L6) | sum of the slices' partial y (4 or 8) | ✅ | ✅ NS 4 and 8 | ✅ | 4 ✅ | ⬜ | H | the SLR-crossing point: timing risk, not logic |
 
 ### Layer units (FINAL PLAN steps 2 and 4)
 
@@ -62,7 +62,7 @@ Confidence = my judgement that the unit will work as intended on the board once 
 | `attn_head` (L4) | one KV head, online softmax | ✅ | ✅ KW = VW = 8 and 4, real layers, T ≤ 512 | ✅ ×4 | 3 ✅ | ⬜ | H | exp2 table + restoring divider (18 cycles per head): watch timing |
 | `kv_cache` (L4) | KV addressing in DDR, per channel | ✅ | ✅ positions 0–40, preloaded image | ✅ (pos ≤ 17) | 3 ✅ | ⬜ | M | **no test near PMAX** (an 8,320-word burst at 2k); test loops got cycle limits 2026-12-03 |
 | `buf_reader` | streams on-chip buffers | ✅ | ⬜ (no own test) | ✅ (L7) | ⬜ | ⬜ | M-H | covered only through L7 bit-exactness |
-| `decoder_layer` (L7) | one full layer on 4 slices | ✅ NL = 2 and 28 | ✅ real layers 0–1, positions 0–2 and 16–17, BW 1.0 and 0.755 | ✅ (O5, B1) | 1 ✅ | ⬜ | M-H | only NL = 2 / PMAX = 64 simulated; complex control (deadlock argument in its header) |
+| `decoder_layer` (L7) | one full layer on NS slices (4 or 8) | ✅ NL = 2 and 28 | ✅ real layers 0–1, positions 0–2 and 16–17, BW 1.0 and 0.755 | ✅ (O5, B1) | 1 ✅ | ⬜ | M-H | only NL = 2 / PMAX = 64 simulated; complex control (deadlock argument in its header) |
 
 ### Memory side (FINAL PLAN step 3)
 
@@ -143,11 +143,11 @@ lm_head ≈ 1.63M cycles ≈ **5.4 ms per token, 185 tokens/s**. Before the 4-ch
 
 | Item | State |
 |---|---|
-| `tb/run_all.sh`: 49 lint configurations + 42 test configurations | all lint entries pass (2026-12-27); the tests of the blocks changed on 2026-12-27 pass with stand-in layer weights; **a full run with the real checkpoint data is still to do** |
-| `tb/mutants.sh`: 49 mutants | result of the 49-mutant run not recorded; before that 40 / 40 caught (`l4kv_block` first hung its test → loops bounded → caught on re-run; the O5 / B1 mutants caught on their first run) |
+| `tb/run_all.sh` | lint of every changed module and top passes at 4 and 8 channels (2026-12-30); the tests of the blocks changed on 2026-12-30 pass, one by one and with real layers; **a full run of the script is still to do** |
+| `tb/mutants.sh`: 59 mutants | the 16 for the blocks changed on 2026-12-30 and 3 full-chip ones were run again: all caught. The others not since: result of the 49-mutant run not recorded, before that 40 / 40 caught |
 | Second simulator / X-propagation | ⬜ only Verilator (2-state); planned: an `--x-initial unique` run |
 | Reset in the middle of a run | ⬜ |
-| Synthesis / timing / area (DoD 5) | 🟡 every block meets 300 MHz on its own (`PIPELINING.md`); 55% LUT, 61% URAM; placement and routing ⬜ |
+| Synthesis / timing / area (DoD 5) | 🟡 every block meets 300 MHz on its own (`PIPELINING.md`); the 8 + 8 core is 837k LUTs without memory interfaces (`PROGRESS.md`, 2026-12-30); placement and routing ⬜ |
 
 ## 5. Bugs and test gaps found (so the next reader knows the checks are real)
 

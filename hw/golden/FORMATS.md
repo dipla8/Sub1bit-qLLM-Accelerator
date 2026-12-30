@@ -21,9 +21,9 @@ There are exactly **two roundings** in the whole linear, at stage a and stage e.
 | Stage | What happens | Exact? | Hardware |
 |---|---|---|---|
 | a | `p_i = x_i · s_pre_i` → shared exponent → `q_i` integer lanes | rounding #1 | 8×8-bit significand multiply, exponent max, shifter |
-| b | `z_k = Σ_i V_ki · qw_i` (GEMV#1) | exact | U1: conditional negate + adder tree + word accumulator |
+| b | `z_k = Σ_i V_ki · qw_i` (GEMV#1) | exact | U1: adder tree over a V row + word accumulator |
 | c | `s_mid` | — | absent in NanoQuant's default (`admm_type nanoquant`); the golden model has no s_mid |
-| d | `y_j = Σ_k U_jk · z_k` (GEMV#2) | exact | U2: conditional negate + accumulators |
+| d | `y_j = Σ_k U_jk · z_k` (GEMV#2) | exact | U1 again: 16 rows of U per step, 32 ranks of each per word |
 | e | `out_j = bf16( s_post_j · y_j · 2^e_z )` | rounding #2 | |y|×8-bit multiply, leading-zero count, RNE |
 
 ### Stage a: input quantization (`stage_a`)
@@ -77,23 +77,23 @@ Worst-token values in brackets, in %.
 
 ## 5. Worst-case widths (signed bits)
 
-`lane` = aligned input lane `qw`, `z` = GEMV#1 result, `y` = GEMV#2 accumulator. **F8X and F16 have the same widths after alignment**: both lanes are 16 bits, F8X because of 8 + DZ. So GEMV#2 (U2) is identical hardware in both implementations. The int8-vs-int16 difference is confined to stage a and the first 5 levels of the U1 adder tree (within groups of 32).
+`lane` = aligned input lane `qw`, `z` = GEMV#1 result, `y` = GEMV#2 accumulator. **F8X and F16 have the same widths after alignment**: both lanes are 16 bits, F8X because of 8 + DZ. So the U words use identical hardware in both implementations. The int8-vs-int16 difference is confined to stage a and the group shift in U1.
 
-| Model | Linear | IN | OUT | R (per slice R/4) | lane / z / y (full R) | y per slice | words per record (V + U) |
+| Model | Linear | IN | OUT | R (per slice R/4) | lane / z / y (full R) | y per slice | words per V row + per U step (16 outputs) |
 |---|---|---|---|---|---|---|---|
-| 1.7B | q, o | 2048 | 2048 | 992 (248) | 16 / 27 / 37 | 35 | 4 + 4 |
-| 1.7B | k, v | 2048 | 1024 | 640 (160) | 16 / 27 / 37 | 35 | 4 + 2 |
+| 1.7B | q, o | 2048 | 2048 | 992 (248) | 16 / 27 / 37 | 35 | 4 + 8 |
+| 1.7B | k, v | 2048 | 1024 | 640 (160) | 16 / 27 / 37 | 35 | 4 + 5 |
 | 1.7B | gate, up | 2048 | 6144 | 1504 (376) | 16 / 27 / 38 | 36 | 4 + 12 |
-| 1.7B | down | 6144 | 2048 | 1504 (376) | 16 / 29 / 40 | 38 | 12 + 4 |
-| 4B | q | 2560 | 4096 | ≤1576 (394) | 16 / 28 / 38 | 36 | 5 + 8 |
-| 4B | k, v | 2560 | 1024 | ≤732 (183) | 16 / 28 / 37 | 35 | 5 + 2 |
-| 4B | o | 4096 | 2560 | ≤1576 (394) | 16 / 28 / 39 | 37 | 8 + 5 |
-| 4B | gate, up | 2560 | 9728 | ≤2027 (507) | 16 / 28 / 39 | 37 | 5 + 19 |
-| 4B | down | 9728 | 2560 | ≤2027 (507) | 16 / 30 / 41 | 39 | 19 + 5 |
+| 1.7B | down | 6144 | 2048 | 1504 (376) | 16 / 29 / 40 | 38 | 12 + 12 |
+| 4B | q | 2560 | 4096 | ≤1576 (394) | 16 / 28 / 38 | 36 | 5 + 13 |
+| 4B | k, v | 2560 | 1024 | ≤732 (183) | 16 / 28 / 37 | 35 | 5 + 6 |
+| 4B | o | 4096 | 2560 | ≤1576 (394) | 16 / 28 / 39 | 37 | 8 + 13 |
+| 4B | gate, up | 2560 | 9728 | ≤2027 (507) | 16 / 28 / 39 | 37 | 5 + 16 |
+| 4B | down | 9728 | 2560 | ≤2027 (507) | 16 / 30 / 41 | 39 | 19 + 16 |
 
 The 4B ranks are upper bounds at 1.0 bpw (R ≤ IN·OUT/(IN+OUT)). The values actually reached on real data are much smaller (z ≤ 22, y ≤ 29 bits), but the RTL uses the worst case so it can't overflow.
 
-**RTL parameters fixed by this table** (one setting for both models): `ZW = 30`, per-slice accumulator `ACCW = 40`, cross-slice sum (L6) `42` bits. Stage e takes a 42-bit y.
+**RTL parameters fixed by this table** (one setting for both models): `ZW = 30`, per-slice sum `YW = 40`, cross-slice sum (L6) `42` bits. Stage e takes a 42-bit y.
 
 ## 6. What the RTL tests compare
 

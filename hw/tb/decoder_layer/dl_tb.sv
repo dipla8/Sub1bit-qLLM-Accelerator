@@ -1,9 +1,10 @@
-// Test wrapper for L7 decoder_layer: the engine on 4 simulated DDR channels. Channel c: ddr_model (read port 0 =
-// weight_streamer c, read port 1 = kv_cache c, write port = kv_cache c). The weight streamers stay in reset while
+// Test wrapper for L7 decoder_layer: the engine on NS simulated DDR channels. Channel c: ddr_model (read port 0 =
+// weight_streamer c, read port 1 = kv_cache c, write port = kv_cache c; channels 4 and up only carry weights). The weight streamers stay in reset while
 // ws_en = 0 (load the images first). Statistics for M3: per channel DDR words per port, written words, starved and
 // idle cycles; per slice the cycles it wanted a weight word and had none (wstall); engine busy cycles. Trace (test
 // trace): words each slice has taken (wtake) and each weight FIFO's fill (wfill).
 module dl_tb #(
+    parameter int NS     = 4,
     parameter int NL     = 2,
     parameter int PMAX   = 64,
     parameter int AW     = 17,
@@ -11,7 +12,7 @@ module dl_tb #(
     parameter int BWN    = 1000,
     parameter int BWD    = 1000,
     parameter int LAT    = 40,
-    parameter int WPL    = 23936,
+    parameter int WPL    = 24224,      // NS 8: 12176
     parameter int OCN    = 0
 ) (
     input  logic              clk,
@@ -37,30 +38,41 @@ module dl_tb #(
     input  logic              pw_valid,
     input  logic [17:0]       pw_addr,
     input  logic [511:0]      pw_data,
-    output logic [4*64-1:0]   st_rd,
-    output logic [4*32-1:0]   st_wr,
-    output logic [4*32-1:0]   st_starved,
-    output logic [4*32-1:0]   st_idle,
-    output logic [4*32-1:0]   wstall,
-    output logic [4*32-1:0]   wtake,      // trace: weight words each slice has taken (w_v && w_r)
-    output logic [4*16-1:0]   wfill,      // trace: words in each weight_streamer's FIFO now
+    output logic [NS*64-1:0]  st_rd,
+    output logic [NS*32-1:0]  st_wr,
+    output logic [NS*32-1:0]  st_starved,
+    output logic [NS*32-1:0]  st_idle,
+    output logic [NS*32-1:0]  wstall,
+    output logic [NS*32-1:0]  wtake,      // trace: weight words each slice has taken (w_v && w_r)
+    output logic [NS*16-1:0]  wfill,      // trace: words in each weight_streamer's FIFO now
     output logic [31:0]       busy_cyc
 );
-    logic [3:0]        w_v, w_r, kq_v, kq_r, kd_v, kd_r, kw_v, kw_r;
-    logic [4*512-1:0]  w_d, kd_d, kw_d;
-    logic [4*AW-1:0]   kq_a, kw_a;
-    logic [4*16-1:0]   kq_l;
-    logic [4*64-1:0]   kw_s;
+    logic [NS-1:0]     w_v, w_r, kq_v, kq_r, kd_v, kd_r, kw_v, kw_r;      // KV: channels 0..3 only
+    logic [NS*512-1:0] w_d, kd_d, kw_d;
+    logic [NS*AW-1:0]  kq_a, kw_a;
+    logic [NS*16-1:0]  kq_l;
+    logic [NS*64-1:0]  kw_s;
+    if (NS > 4) begin : g_nokv
+        assign kq_v[NS-1:4]           = '0;
+        assign kd_r[NS-1:4]           = '1;
+        assign kw_v[NS-1:4]           = '0;
+        assign kq_a[NS*AW-1:4*AW]     = '0;
+        assign kq_l[NS*16-1:4*16]     = '0;
+        assign kw_a[NS*AW-1:4*AW]     = '0;
+        assign kw_d[NS*512-1:4*512]   = '0;
+        assign kw_s[NS*64-1:4*64]     = '0;
+    end
 
-    decoder_layer #(.NL(NL), .LW(5), .PW(16), .PMAX(PMAX), .AW(AW), .KVBASE(KVBASE)) u_dl (
+    decoder_layer #(.NS(NS), .NL(NL), .LW(5), .PW(16), .PMAX(PMAX), .AW(AW), .KVBASE(KVBASE)) u_dl (
         .clk, .rst_n, .c_valid, .c_ready, .c_op, .c_layer, .c_pos, .c_load, .done, .busy, .cs, .sn,
         .x_valid, .x_ready, .x_data, .f_valid, .f_ready, .f_data, .pw_valid, .pw_addr, .pw_data,
         .w_valid(w_v), .w_ready(w_r), .w_data(w_d),
-        .kq_valid(kq_v), .kq_ready(kq_r), .kq_addr(kq_a), .kq_len(kq_l), .kd_valid(kd_v), .kd_ready(kd_r),
-        .kd_data(kd_d), .kw_valid(kw_v), .kw_ready(kw_r), .kw_addr(kw_a), .kw_data(kw_d), .kw_strb(kw_s)
+        .kq_valid(kq_v[3:0]), .kq_ready(kq_r[3:0]), .kq_addr(kq_a[4*AW-1:0]), .kq_len(kq_l[63:0]),
+        .kd_valid(kd_v[3:0]), .kd_ready(kd_r[3:0]), .kd_data(kd_d[2047:0]), .kw_valid(kw_v[3:0]), .kw_ready(kw_r[3:0]),
+        .kw_addr(kw_a[4*AW-1:0]), .kw_data(kw_d[2047:0]), .kw_strb(kw_s[255:0])
     );
 
-    for (genvar c = 0; c < 4; c++) begin : ch
+    for (genvar c = 0; c < NS; c++) begin : ch
         logic          wq_v, wq_r, wd_v, wd_r;
         logic [AW-1:0] wq_a;
         logic [15:0]   wq_l;

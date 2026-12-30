@@ -17,7 +17,11 @@ import lmhead_golden as LH  # noqa: E402
 import lowrank_golden as G  # noqa: E402
 import packer as P  # noqa: E402
 
-H, PMAX, WPL, OCN, K = 2048, 2048, 23936, 7, 64
+# PARIS_NCH: memory channels = slices = lm_head units. 4: the DDR4 boards, every 7th weight word on chip; 8: HBM, all
+# weights from memory.
+NCH = int(os.environ.get("PARIS_NCH", "4"))
+WPL, OCN = {4: (24224, 7), 8: (12176, 0)}[NCH]
+H, PMAX, K = 2048, 2048, 64
 FMT = G.FORMATS["F16"]
 NAMES = {"q": "self_attn.q_proj", "k": "self_attn.k_proj", "v": "self_attn.v_proj", "o": "self_attn.o_proj",
          "gate": "mlp.gate_proj", "up": "mlp.up_proj", "down": "mlp.down_proj"}
@@ -125,11 +129,13 @@ def write_model(ck, out, progress):
     invf = inv_freq()
     np.concatenate([np.concatenate(LG.rope_row(invf, p)) for p in range(PMAX)]).astype("<u2").tofile(out / "rope.bin")
 
-    maps = [np.memmap(out / f"weights{c}.bin", np.uint8, "w+", shape=(ck.nl * WPL, P.WORD_BYTES)) for c in range(4)]
+    maps = [np.memmap(out / f"weights{c}.bin", np.uint8, "w+", shape=(ck.nl * WPL, P.WORD_BYTES)) for c in range(NCH)]
     par = []
     at = np.arange(ck.nl * WPL)                            # stream position -> DDR word (images.split_blob)
-    onchip = at % OCN == OCN - 1
-    addr = np.where(onchip, np.count_nonzero(~onchip) + at // OCN, at - at // OCN)
+    addr = at
+    if OCN:
+        onchip = at % OCN == OCN - 1
+        addr = np.where(onchip, np.count_nonzero(~onchip) + at // OCN, at - at // OCN)
 
     def put(region, base, vec):
         vec = np.asarray(vec, "<u2").reshape(-1, 32)
@@ -138,8 +144,8 @@ def write_model(ck, out, progress):
 
     for i in range(ck.nl):
         W = ck.layer(i)
-        for c in range(4):
-            w = np.concatenate([P.pack_linear(W[n]["V"], W[n]["U"], P.slice_ranges(W[n]["R"])[c]) for n in LG.LINS])
+        for c in range(NCH):
+            w = np.concatenate([P.pack_linear(W[n]["V"], W[n]["U"], P.slice_ranges(W[n]["R"], NCH)[c]) for n in LG.LINS])
             maps[c][addr[i * WPL:(i + 1) * WPL]] = w
         put(0, i * 576, np.concatenate([W[n]["sp"] for n in LG.LINS]))     # the regions of images.param_words
         put(1, i * 640, np.concatenate([W[n]["so"] for n in LG.LINS]))
@@ -172,7 +178,7 @@ class SoftwareModel:
             progress(i + 1, self.ck.nl)
         self.pos += len(ids)
         self.h += hs
-        return LH.v4_token_nch(LH.quantize_h(LG.rmsnorm(x[-1][None], self.fin))[0], self.prep, K, 4)["best"]
+        return LH.v4_token_nch(LH.quantize_h(LG.rmsnorm(x[-1][None], self.fin))[0], self.prep, K, NCH)["best"]
 
     def lens(self, pos, ids):
         """After each layer at position pos: the best id if the lm_head ran there, its logit, and the logits and
